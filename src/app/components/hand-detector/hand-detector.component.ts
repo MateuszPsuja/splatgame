@@ -26,6 +26,11 @@ export class HandDetectorComponent implements OnDestroy {
   readonly detectionSamples = signal<HandDetectionResult[]>([]);
 
   running = false;
+  sidebarCollapsed = false;
+
+  toggleSidebar(): void {
+    this.sidebarCollapsed = !this.sidebarCollapsed;
+  }
   private lastFrameTime = performance.now();
   private destroy$ = new Subject<void>();
 

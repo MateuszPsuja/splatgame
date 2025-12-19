@@ -1,4 +1,4 @@
-<div class="hand-ui">
+<div class="hand-ui" [class.sidebar-collapsed]="sidebarCollapsed">
   <!-- Main area: 3D scene (inside cube with ball) + hand overlay -->
   <div class="main-display panel">
     <div class="scene-shell">
@@ -14,42 +14,57 @@
   </div>
 
   <!-- Sidebar: controls + debug -->
-  <div class="sidebar flex-col">
-    <div class="panel flex-col">
-      <div class="flex-col">
-        <div class="status-row">
-          <button class="btn btn--accent" (click)="start()" [disabled]="running">Start Camera</button>
-          <button class="btn" (click)="stop()" [disabled]="!running">Stop</button>
-        </div>
-
-        <div class="metrics">
-          <div class="metric"><strong>{{ metrics().fps }}</strong>FPS</div>
-          <div class="metric"><strong>{{ metrics().latencyMs }} ms</strong>Latency</div>
-          <div class="metric"><strong>{{ metrics().hands }}</strong>Hands</div>
-        </div>
+  <div class="sidebar" [class.collapsed]="sidebarCollapsed">
+    <!-- Collapsed view -->
+    <div class="sidebar-collapsed-content" *ngIf="sidebarCollapsed">
+      <button class="btn-icon" (click)="toggleSidebar()" title="Expand">◀</button>
+      <button class="btn-icon btn-icon--accent" (click)="start()" [disabled]="running" title="Start">▶</button>
+      <button class="btn-icon" (click)="stop()" [disabled]="!running" title="Stop">⏹</button>
+      <div class="collapsed-metrics">
+        <span title="FPS">{{ metrics().fps }}</span>
+        <span title="Hands">🖐 {{ metrics().hands }}</span>
       </div>
     </div>
 
-    <div class="panel flex-col">
-      <h3>Camera</h3>
-      <div class="video-shell video-shell--small">
-        <video #videoRef muted playsinline></video>
-        <canvas #overlayRef></canvas>
-      </div>
-    </div>
+    <!-- Expanded view -->
+    <div class="sidebar-expanded-content flex-col" [class.hidden]="sidebarCollapsed">
+      <div class="panel flex-col">
+        <div class="flex-col">
+          <div class="status-row">
+            <button class="btn btn--accent" (click)="start()" [disabled]="running">Start Camera</button>
+            <button class="btn" (click)="stop()" [disabled]="!running">Stop</button>
+            <button class="btn btn-collapse" (click)="toggleSidebar()" title="Collapse">▶</button>
+          </div>
 
-    <div class="panel flex-col">
-      <h3>Debug</h3>
-      <p *ngIf="!detectionSamples().length">No detections yet</p>
-      <div *ngFor="let hand of detectionSamples(); let i = index" class="metric">
-        <strong>Hand {{ i + 1 }} ({{ hand.handedness }}) - {{ hand.gesture }}</strong>
-        <span>Confidence: {{ (hand.confidence * 100) | number:'1.0-1' }}%</span>
-        <div class="finger-states">
-          <span [class.finger-up]="hand.fingerStates.thumb">👍</span>
-          <span [class.finger-up]="hand.fingerStates.index">☝️</span>
-          <span [class.finger-up]="hand.fingerStates.middle">🖕</span>
-          <span [class.finger-up]="hand.fingerStates.ring">💍</span>
-          <span [class.finger-up]="hand.fingerStates.pinky">🤙</span>
+          <div class="metrics">
+            <div class="metric"><strong>{{ metrics().fps }}</strong>FPS</div>
+            <div class="metric"><strong>{{ metrics().latencyMs }} ms</strong>Latency</div>
+            <div class="metric"><strong>{{ metrics().hands }}</strong>Hands</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel flex-col">
+        <h3>Camera</h3>
+        <div class="video-shell video-shell--small">
+          <video #videoRef muted playsinline></video>
+          <canvas #overlayRef></canvas>
+        </div>
+      </div>
+
+      <div class="panel flex-col">
+        <h3>Debug</h3>
+        <p *ngIf="!detectionSamples().length">No detections yet</p>
+        <div *ngFor="let hand of detectionSamples(); let i = index" class="metric">
+          <strong>Hand {{ i + 1 }} ({{ hand.handedness }}) - {{ hand.gesture }}</strong>
+          <span>Confidence: {{ (hand.confidence * 100) | number:'1.0-1' }}%</span>
+          <div class="finger-states">
+            <span [class.finger-up]="hand.fingerStates.thumb">👍</span>
+            <span [class.finger-up]="hand.fingerStates.index">☝️</span>
+            <span [class.finger-up]="hand.fingerStates.middle">🖕</span>
+            <span [class.finger-up]="hand.fingerStates.ring">💍</span>
+            <span [class.finger-up]="hand.fingerStates.pinky">🤙</span>
+          </div>
         </div>
       </div>
     </div>
