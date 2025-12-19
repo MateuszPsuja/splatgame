@@ -116,6 +116,18 @@ export class HandVisualizationService {
     handedness: 'LEFT' | 'RIGHT',
     gesture: GestureType
   ): void {
+    // Calculate average z for scaling
+    let avgZ = 0;
+    for (const lm of landmarks) {
+      avgZ += lm.z;
+    }
+    avgZ /= landmarks.length;
+    
+    // Scale to match ball: hand closer to camera (negative z) = back of box = smaller
+    // Same direction as ball z mapping: posZ = 1.5 + z * 15
+    const scale = 1 + avgZ * 8;
+    const clampedScale = Math.max(0.4, Math.min(1.8, scale));
+
     // Color based on gesture: teal for open, red for grab, purple for unknown
     let color = '#8b5cf6'; // unknown/default
     if (gesture === 'OPEN') {
@@ -125,9 +137,23 @@ export class HandVisualizationService {
     }
 
     ctx.strokeStyle = color;
-    ctx.lineWidth = 4;
+    ctx.lineWidth = 4 * clampedScale;
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
+
+    // Calculate center of hand for scaling around center
+    let centerX = 0, centerY = 0;
+    for (const lm of landmarks) {
+      centerX += lm.x * width;
+      centerY += lm.y * height;
+    }
+    centerX /= landmarks.length;
+    centerY /= landmarks.length;
+
+    ctx.save();
+    ctx.translate(centerX, centerY);
+    ctx.scale(clampedScale, clampedScale);
+    ctx.translate(-centerX, -centerY);
 
     ctx.beginPath();
     HAND_CONNECTIONS.forEach(([start, end]) => {
@@ -138,6 +164,7 @@ export class HandVisualizationService {
       ctx.lineTo(b.x * width, b.y * height);
     });
     ctx.stroke();
+    ctx.restore();
   }
 
   private drawJoints(
@@ -146,11 +173,35 @@ export class HandVisualizationService {
     width: number,
     height: number
   ): void {
+    // Calculate average z for scaling
+    let avgZ = 0;
+    for (const lm of landmarks) {
+      avgZ += lm.z;
+    }
+    avgZ /= landmarks.length;
+    const scale = 1 + avgZ * 8;
+    const clampedScale = Math.max(0.4, Math.min(1.8, scale));
+
+    // Calculate center of hand for scaling
+    let centerX = 0, centerY = 0;
+    for (const lm of landmarks) {
+      centerX += lm.x * width;
+      centerY += lm.y * height;
+    }
+    centerX /= landmarks.length;
+    centerY /= landmarks.length;
+
+    ctx.save();
+    ctx.translate(centerX, centerY);
+    ctx.scale(clampedScale, clampedScale);
+    ctx.translate(-centerX, -centerY);
+
     ctx.fillStyle = '#ffffff';
     landmarks.forEach(point => {
       ctx.beginPath();
       ctx.arc(point.x * width, point.y * height, 5, 0, Math.PI * 2);
       ctx.fill();
     });
+    ctx.restore();
   }
 }

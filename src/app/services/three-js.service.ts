@@ -164,8 +164,9 @@ export class ThreeJsService implements OnDestroy {
     // Map normalized coords (0-1) to scene coords
     const posX = (this.ballNormalizedX - 0.5) * 6;
     const posY = (0.5 - this.ballNormalizedY) * 4.5;
-    // Z from MediaPipe: negative = closer to camera, positive = further
-    const posZ = 1.5 - this.ballNormalizedZ * 15;
+    // Z mapping: hand closer to camera (negative z) = ball at back of box (lower posZ)
+    // hand further from camera (positive z) = ball closer to camera (higher posZ)
+    const posZ = 1.5 + this.ballNormalizedZ * 15;
     this.ball.position.x = posX;
     this.ball.position.y = posY;
     this.ball.position.z = Math.max(-1, Math.min(4, posZ));
