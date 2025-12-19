@@ -45,14 +45,14 @@ export class MediapipeService implements OnDestroy {
     }
   }
 
-  detect(video: HTMLVideoElement, timestampMs: number): HandDetectionResult[] {
+  detect(source: HTMLVideoElement | HTMLCanvasElement, timestampMs: number): HandDetectionResult[] {
     if (!this.landmarker || this.frameInFlight) {
       return [];
     }
 
     try {
       this.frameInFlight = true;
-      const result = this.landmarker.detectForVideo(video, timestampMs);
+      const result = this.landmarker.detectForVideo(source, timestampMs);
       return this.toResults(result);
     } finally {
       this.frameInFlight = false;
@@ -65,7 +65,10 @@ export class MediapipeService implements OnDestroy {
     }
 
     return result.landmarks.map((landmarks: any[], index: number) => {
-      const handedness = result.handedness?.[index]?.[0]?.categoryName?.toUpperCase() === 'LEFT' ? 'LEFT' : 'RIGHT';
+      // Note: Since we're detecting on a mirrored frame, MediaPipe reports opposite handedness
+      // A real right hand appears as left hand to MediaPipe on mirrored image, so we flip it
+      const rawHandedness = result.handedness?.[index]?.[0]?.categoryName?.toUpperCase();
+      const handedness = rawHandedness === 'LEFT' ? 'RIGHT' : 'LEFT';
       const confidence = result.handedness?.[index]?.[0]?.score ?? 0;
       const mapped: HandLandmark[] = landmarks.map(l => ({
         x: l.x,
@@ -99,12 +102,12 @@ export class MediapipeService implements OnDestroy {
     };
 
     // Thumb uses x-axis comparison (depends on handedness)
+    // Note: coordinates are from mirrored frame, but handedness has been corrected
+    // So for a real right hand: in mirrored coords, thumb tip is to the RIGHT of IP when extended
     const thumbExtended = (): boolean => {
       const tipX = landmarks[4].x;
       const ipX = landmarks[3].x;
-      // For right hand (mirrored in camera): thumb tip should be to the left of IP joint
-      // For left hand: thumb tip should be to the right of IP joint
-      return handedness === 'RIGHT' ? tipX < ipX : tipX > ipX;
+      return handedness === 'RIGHT' ? tipX > ipX : tipX < ipX;
     };
 
     return {

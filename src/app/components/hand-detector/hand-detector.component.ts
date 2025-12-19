@@ -4,6 +4,7 @@ import { Subject, takeUntil } from 'rxjs';
 import { CameraService } from '../../services/camera.service';
 import { MediapipeService } from '../../services/mediapipe.service';
 import { HandVisualizationService } from '../../services/hand-visualization.service';
+import { ThreeJsService } from '../../services/three-js.service';
 import { FrameMetrics, HandDetectionResult } from '../../models/hand-detection.types';
 
 @Component({
@@ -16,9 +17,10 @@ import { FrameMetrics, HandDetectionResult } from '../../models/hand-detection.t
 export class HandDetectorComponent implements OnDestroy {
   @ViewChild('videoRef', { static: true }) videoRef!: ElementRef<HTMLVideoElement>;
   @ViewChild('overlayRef', { static: true }) overlayRef!: ElementRef<HTMLCanvasElement>;
-  @ViewChild('outlineRef', { static: true }) outlineRef!: ElementRef<HTMLCanvasElement>;
+  @ViewChild('sceneRef', { static: true }) sceneRef!: ElementRef<HTMLCanvasElement>;
+  @ViewChild('handOverlayRef', { static: true }) handOverlayRef!: ElementRef<HTMLCanvasElement>;
 
-  private outlineVisualizer!: HandVisualizationService;
+  private handVisualizer!: HandVisualizationService;
 
   readonly metrics = signal<FrameMetrics>({ fps: 0, latencyMs: 0, hands: 0 });
   readonly detectionSamples = signal<HandDetectionResult[]>([]);
@@ -30,7 +32,8 @@ export class HandDetectorComponent implements OnDestroy {
   constructor(
     readonly camera: CameraService,
     readonly mediapipe: MediapipeService,
-    private readonly visualizer: HandVisualizationService
+    private readonly visualizer: HandVisualizationService,
+    private readonly threeJs: ThreeJsService
   ) {
     this.camera.state$.pipe(takeUntil(this.destroy$)).subscribe();
     this.mediapipe.state$.pipe(takeUntil(this.destroy$)).subscribe();
@@ -40,15 +43,19 @@ export class HandDetectorComponent implements OnDestroy {
     if (this.running) return;
     const video = this.videoRef.nativeElement;
     const overlayCanvas = this.overlayRef.nativeElement;
-    const outlineCanvas = this.outlineRef.nativeElement;
+    const sceneCanvas = this.sceneRef.nativeElement;
+    const handOverlayCanvas = this.handOverlayRef.nativeElement;
 
     await this.mediapipe.initialize();
     await this.camera.start(video);
     this.visualizer.attach(overlayCanvas);
 
-    // Create separate visualizer for the large outline-only canvas
-    this.outlineVisualizer = new HandVisualizationService();
-    this.outlineVisualizer.attach(outlineCanvas);
+    // Initialize Three.js scene (inside cube + ball)
+    this.threeJs.init(sceneCanvas);
+
+    // Create hand visualizer for overlay on 3D scene
+    this.handVisualizer = new HandVisualizationService();
+    this.handVisualizer.attach(handOverlayCanvas);
 
     this.running = true;
     this.lastFrameTime = performance.now();
@@ -59,7 +66,8 @@ export class HandDetectorComponent implements OnDestroy {
     this.running = false;
     this.camera.stop();
     this.visualizer.clear();
-    this.outlineVisualizer?.clear();
+    this.handVisualizer?.clear();
+    this.threeJs.dispose();
   }
 
   private tick = (): void => {
@@ -70,9 +78,46 @@ export class HandDetectorComponent implements OnDestroy {
     const fps = delta > 0 ? 1000 / delta : 0;
 
     const video = this.videoRef.nativeElement;
-    const results = this.mediapipe.detect(video, now);
+    // Get mirrored frame for detection so coordinates match visual display
+    const mirroredFrame = this.camera.getMirroredFrame(video);
+    // Use mirrored frame if available, otherwise fall back to raw video
+    const results = this.mediapipe.detect(mirroredFrame ?? video, now);
+    
+    // Update camera overlay
     this.visualizer.render(results, video);
-    this.outlineVisualizer?.render(results, video);
+    
+    // Update hand overlay on 3D scene
+    this.handVisualizer?.render(results, video);
+
+    // Find right hand and update ball
+    const rightHand = results.find(h => h.handedness === 'RIGHT');
+    if (rightHand) {
+      // Calculate bounding box center of all hand landmarks
+      let minX = Infinity, maxX = -Infinity;
+      let minY = Infinity, maxY = -Infinity;
+      let minZ = Infinity, maxZ = -Infinity;
+      
+      for (const lm of rightHand.landmarks) {
+        minX = Math.min(minX, lm.x);
+        maxX = Math.max(maxX, lm.x);
+        minY = Math.min(minY, lm.y);
+        maxY = Math.max(maxY, lm.y);
+        minZ = Math.min(minZ, lm.z);
+        maxZ = Math.max(maxZ, lm.z);
+      }
+      
+      // Center of bounding box
+      const centerX = (minX + maxX) / 2;
+      const centerY = (minY + maxY) / 2;
+      const centerZ = (minZ + maxZ) / 2;
+      
+      const isGrabbing = rightHand.gesture === 'GRAB';
+      // Pass bounding box center coordinates - let three.js handle the mapping
+      this.threeJs.updateBall(centerX, centerY, centerZ, isGrabbing, true);
+    }
+
+    // Render 3D scene
+    this.threeJs.render(() => {});
 
     const latencyMs = performance.now() - now;
     this.metrics.set({ fps: Number(fps.toFixed(1)), latencyMs: Number(latencyMs.toFixed(1)), hands: results.length });

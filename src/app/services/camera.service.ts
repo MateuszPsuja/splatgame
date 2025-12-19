@@ -12,6 +12,10 @@ export class CameraService {
   private stateSubject = new BehaviorSubject<CameraState>({ running: false });
   readonly state$: Observable<CameraState> = this.stateSubject.asObservable();
 
+  // Mirrored canvas for detection
+  private mirrorCanvas: HTMLCanvasElement | null = null;
+  private mirrorCtx: CanvasRenderingContext2D | null = null;
+
   constructor(private readonly zone: NgZone) {}
 
   async start(video: HTMLVideoElement): Promise<void> {
@@ -28,6 +32,11 @@ export class CameraService {
       this.stream = await navigator.mediaDevices.getUserMedia(constraints);
       video.srcObject = this.stream;
       await video.play();
+
+      // Create mirror canvas
+      this.mirrorCanvas = document.createElement('canvas');
+      this.mirrorCtx = this.mirrorCanvas.getContext('2d');
+
       this.stateSubject.next({ running: true });
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Camera access denied or unavailable';
@@ -37,11 +46,32 @@ export class CameraService {
     }
   }
 
+  /** Get mirrored frame for detection */
+  getMirroredFrame(video: HTMLVideoElement): HTMLCanvasElement | null {
+    if (!this.mirrorCanvas || !this.mirrorCtx) return null;
+
+    const w = video.videoWidth;
+    const h = video.videoHeight;
+
+    if (this.mirrorCanvas.width !== w) this.mirrorCanvas.width = w;
+    if (this.mirrorCanvas.height !== h) this.mirrorCanvas.height = h;
+
+    // Draw mirrored
+    this.mirrorCtx.save();
+    this.mirrorCtx.scale(-1, 1);
+    this.mirrorCtx.drawImage(video, -w, 0, w, h);
+    this.mirrorCtx.restore();
+
+    return this.mirrorCanvas;
+  }
+
   stop(): void {
     if (this.stream) {
       this.stream.getTracks().forEach(track => track.stop());
       this.stream = null;
     }
+    this.mirrorCanvas = null;
+    this.mirrorCtx = null;
     this.stateSubject.next({ running: false });
   }
 

@@ -1,8 +1,9 @@
 <div class="hand-ui">
-  <!-- Main area: hand outline + gesture display -->
+  <!-- Main area: 3D scene (inside cube with ball) + hand overlay -->
   <div class="main-display panel">
-    <div class="outline-canvas-shell">
-      <canvas #outlineRef class="outline-canvas"></canvas>
+    <div class="scene-shell">
+      <canvas #sceneRef class="scene-canvas"></canvas>
+      <canvas #handOverlayRef class="hand-overlay-canvas"></canvas>
       <div class="gesture-overlay">
         <div *ngFor="let hand of detectionSamples()" class="gesture-badge" [class.gesture-open]="hand.gesture === 'OPEN'" [class.gesture-grab]="hand.gesture === 'GRAB'">
           <span class="gesture-icon">{{ hand.gesture === 'OPEN' ? '✋' : hand.gesture === 'GRAB' ? '✊' : '❓' }}</span>
