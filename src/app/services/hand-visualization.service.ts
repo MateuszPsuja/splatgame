@@ -1,16 +1,6 @@
 import { Injectable } from '@angular/core';
 import { HandDetectionResult, HandLandmark, GestureType } from '../models/hand-detection.types';
 
-// Pairs of landmark indices to draw skeleton lines
-const HAND_CONNECTIONS: Array<[number, number]> = [
-  [0, 1], [1, 2], [2, 3], [3, 4],
-  [0, 5], [5, 6], [6, 7], [7, 8],
-  [5, 9], [9, 10], [10, 11], [11, 12],
-  [9, 13], [13, 14], [14, 15], [15, 16],
-  [13, 17], [17, 18], [18, 19], [19, 20],
-  [0, 17]
-];
-
 @Injectable({ providedIn: 'root' })
 export class HandVisualizationService {
   private ctx: CanvasRenderingContext2D | null = null;
@@ -46,8 +36,7 @@ export class HandVisualizationService {
     this.drawDetectionArea(ctx, canvasW, canvasH);
 
     results.forEach(result => {
-      this.drawSkeleton(ctx, result.landmarks, canvasW, canvasH, result.handedness, result.gesture);
-      this.drawJoints(ctx, result.landmarks, canvasW, canvasH);
+      this.drawHandOutline(ctx, result.landmarks, canvasW, canvasH, result.handedness, result.gesture);
     });
 
     ctx.restore();
@@ -108,7 +97,7 @@ export class HandVisualizationService {
     ctx.fillText('DETECTION AREA', width / 2, height - padding + 14);
   }
 
-  private drawSkeleton(
+  private drawHandOutline(
     ctx: CanvasRenderingContext2D,
     landmarks: HandLandmark[],
     width: number,
@@ -123,85 +112,107 @@ export class HandVisualizationService {
     }
     avgZ /= landmarks.length;
     
-    // Scale to match ball: hand closer to camera (negative z) = back of box = smaller
-    // Same direction as ball z mapping: posZ = 1.5 + z * 15
+    // Scale to match ball
     const scale = 1 + avgZ * 8;
     const clampedScale = Math.max(0.4, Math.min(1.8, scale));
 
-    // Color based on gesture: teal for open, red for grab, purple for unknown
-    let color = '#8b5cf6'; // unknown/default
+    // Calculate center of hand (bounding box center)
+    let minX = Infinity, maxX = -Infinity;
+    let minY = Infinity, maxY = -Infinity;
+    for (const lm of landmarks) {
+      minX = Math.min(minX, lm.x * width);
+      maxX = Math.max(maxX, lm.x * width);
+      minY = Math.min(minY, lm.y * height);
+      maxY = Math.max(maxY, lm.y * height);
+    }
+    const centerX = (minX + maxX) / 2;
+    const centerY = (minY + maxY) / 2;
+
+    // Choose color based on gesture
+    let color = '#8b5cf6';
     if (gesture === 'OPEN') {
       color = '#5eead4';
     } else if (gesture === 'GRAB') {
       color = '#ef4444';
     }
 
+    const iconSize = 60 * clampedScale;
+    
+    ctx.save();
+    ctx.translate(centerX, centerY);
+    ctx.scale(clampedScale, clampedScale);
+
+    // Draw flat hand icon
+    ctx.fillStyle = color;
     ctx.strokeStyle = color;
-    ctx.lineWidth = 4 * clampedScale;
+    ctx.lineWidth = 3;
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
 
-    // Calculate center of hand for scaling around center
-    let centerX = 0, centerY = 0;
-    for (const lm of landmarks) {
-      centerX += lm.x * width;
-      centerY += lm.y * height;
+    if (gesture === 'GRAB') {
+      // Fist icon - simple rounded rectangle with thumb
+      ctx.beginPath();
+      this.roundRect(ctx, -25, -20, 50, 45, 12);
+      ctx.fill();
+      
+      // Thumb
+      ctx.beginPath();
+      ctx.ellipse(-30, 5, 10, 14, 0, 0, Math.PI * 2);
+      ctx.fill();
+      
+      // Knuckle lines
+      ctx.strokeStyle = 'rgba(0,0,0,0.3)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(-15, -15);
+      ctx.lineTo(-15, 15);
+      ctx.moveTo(0, -18);
+      ctx.lineTo(0, 18);
+      ctx.moveTo(15, -15);
+      ctx.lineTo(15, 15);
+      ctx.stroke();
+    } else {
+      // Open hand icon - palm with 5 fingers
+      // Palm
+      ctx.beginPath();
+      this.roundRect(ctx, -22, 0, 44, 35, 8);
+      ctx.fill();
+      
+      // Fingers (4 main fingers)
+      const fingerWidth = 9;
+      const fingerGap = 11;
+      const startX = -16;
+      const fingerHeights = [32, 40, 38, 30];
+      
+      for (let i = 0; i < 4; i++) {
+        ctx.beginPath();
+        this.roundRect(ctx, startX + i * fingerGap, -fingerHeights[i], fingerWidth, fingerHeights[i] + 5, 4);
+        ctx.fill();
+      }
+      
+      // Thumb
+      ctx.beginPath();
+      ctx.save();
+      ctx.translate(-28, 8);
+      ctx.rotate(-0.4);
+      this.roundRect(ctx, 0, -12, 12, 28, 5);
+      ctx.fill();
+      ctx.restore();
     }
-    centerX /= landmarks.length;
-    centerY /= landmarks.length;
 
-    ctx.save();
-    ctx.translate(centerX, centerY);
-    ctx.scale(clampedScale, clampedScale);
-    ctx.translate(-centerX, -centerY);
-
-    ctx.beginPath();
-    HAND_CONNECTIONS.forEach(([start, end]) => {
-      const a = landmarks[start];
-      const b = landmarks[end];
-      if (!a || !b) return;
-      ctx.moveTo(a.x * width, a.y * height);
-      ctx.lineTo(b.x * width, b.y * height);
-    });
-    ctx.stroke();
     ctx.restore();
   }
 
-  private drawJoints(
-    ctx: CanvasRenderingContext2D,
-    landmarks: HandLandmark[],
-    width: number,
-    height: number
-  ): void {
-    // Calculate average z for scaling
-    let avgZ = 0;
-    for (const lm of landmarks) {
-      avgZ += lm.z;
-    }
-    avgZ /= landmarks.length;
-    const scale = 1 + avgZ * 8;
-    const clampedScale = Math.max(0.4, Math.min(1.8, scale));
-
-    // Calculate center of hand for scaling
-    let centerX = 0, centerY = 0;
-    for (const lm of landmarks) {
-      centerX += lm.x * width;
-      centerY += lm.y * height;
-    }
-    centerX /= landmarks.length;
-    centerY /= landmarks.length;
-
-    ctx.save();
-    ctx.translate(centerX, centerY);
-    ctx.scale(clampedScale, clampedScale);
-    ctx.translate(-centerX, -centerY);
-
-    ctx.fillStyle = '#ffffff';
-    landmarks.forEach(point => {
-      ctx.beginPath();
-      ctx.arc(point.x * width, point.y * height, 5, 0, Math.PI * 2);
-      ctx.fill();
-    });
-    ctx.restore();
+  private roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + w - r, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+    ctx.lineTo(x + w, y + h - r);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    ctx.lineTo(x + r, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+    ctx.lineTo(x, y + r);
+    ctx.quadraticCurveTo(x, y, x + r, y);
+    ctx.closePath();
   }
 }

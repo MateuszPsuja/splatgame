@@ -1,23 +1,36 @@
 .hand-ui {
   display: grid;
-  grid-template-columns: 320px 1fr;
-  gap: 16px;
-  padding: 24px;
+  grid-template-columns: 280px 1fr;
+  gap: 12px;
+  padding: 16px;
   min-height: 100vh;
+  box-sizing: border-box;
 }
 
 @media (max-width: 900px) {
   .hand-ui {
     grid-template-columns: 1fr;
+    padding: 8px;
   }
 }
 
 .panel {
   background: var(--panel);
   border: 1px solid rgba(255, 255, 255, 0.08);
-  border-radius: 16px;
-  padding: 16px 18px;
+  border-radius: 12px;
+  padding: 12px 14px;
   box-shadow: 0 20px 50px rgba(0, 0, 0, 0.35);
+}
+
+@media (max-width: 600px) {
+  .panel {
+    padding: 10px 12px;
+    border-radius: 8px;
+  }
+  
+  .panel h3 {
+    font-size: 14px;
+  }
 }
 
 .btn {
@@ -25,11 +38,20 @@
   border: 1px solid rgba(255, 255, 255, 0.12);
   background: linear-gradient(135deg, #1b2a44, #132035);
   color: var(--fg);
-  border-radius: 12px;
-  padding: 12px 14px;
+  border-radius: 10px;
+  padding: 10px 12px;
   font-weight: 600;
+  font-size: 14px;
   cursor: pointer;
   transition: transform 120ms ease, box-shadow 120ms ease, border-color 120ms ease;
+}
+
+@media (max-width: 600px) {
+  .btn {
+    padding: 8px 10px;
+    font-size: 13px;
+    border-radius: 8px;
+  }
 }
 
 .btn:hover {
