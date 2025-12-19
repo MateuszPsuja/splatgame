@@ -1,6 +1,16 @@
 import { Injectable } from '@angular/core';
 import { HandDetectionResult, HandLandmark, GestureType } from '../models/hand-detection.types';
 
+// Pairs of landmark indices to draw skeleton lines
+const HAND_CONNECTIONS: Array<[number, number]> = [
+  [0, 1], [1, 2], [2, 3], [3, 4],
+  [0, 5], [5, 6], [6, 7], [7, 8],
+  [5, 9], [9, 10], [10, 11], [11, 12],
+  [9, 13], [13, 14], [14, 15], [15, 16],
+  [13, 17], [17, 18], [18, 19], [19, 20],
+  [0, 17]
+];
+
 @Injectable({ providedIn: 'root' })
 export class HandVisualizationService {
   private ctx: CanvasRenderingContext2D | null = null;
@@ -29,8 +39,6 @@ export class HandVisualizationService {
 
     const canvasW = ctx.canvas.width / (window.devicePixelRatio || 1);
     const canvasH = ctx.canvas.height / (window.devicePixelRatio || 1);
-    const videoW = video.videoWidth || canvasW;
-    const videoH = video.videoHeight || canvasH;
 
     // Draw detection area boundary
     this.drawDetectionArea(ctx, canvasW, canvasH);
@@ -40,6 +48,79 @@ export class HandVisualizationService {
     });
 
     ctx.restore();
+  }
+
+  /** Render skeleton with dots and lines (for camera view) */
+  renderSkeleton(results: HandDetectionResult[], video: HTMLVideoElement): void {
+    if (!this.ctx) return;
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+
+    const canvasW = ctx.canvas.width / (window.devicePixelRatio || 1);
+    const canvasH = ctx.canvas.height / (window.devicePixelRatio || 1);
+
+    results.forEach(result => {
+      this.drawSkeletonLines(ctx, result.landmarks, canvasW, canvasH, result.gesture);
+      this.drawJoints(ctx, result.landmarks, canvasW, canvasH, result.gesture);
+    });
+
+    ctx.restore();
+  }
+
+  private drawSkeletonLines(
+    ctx: CanvasRenderingContext2D,
+    landmarks: HandLandmark[],
+    width: number,
+    height: number,
+    gesture: GestureType
+  ): void {
+    let color = '#8b5cf6';
+    if (gesture === 'OPEN') {
+      color = '#5eead4';
+    } else if (gesture === 'GRAB') {
+      color = '#ef4444';
+    }
+
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 3;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    ctx.beginPath();
+    HAND_CONNECTIONS.forEach(([start, end]) => {
+      const a = landmarks[start];
+      const b = landmarks[end];
+      if (!a || !b) return;
+      ctx.moveTo(a.x * width, a.y * height);
+      ctx.lineTo(b.x * width, b.y * height);
+    });
+    ctx.stroke();
+  }
+
+  private drawJoints(
+    ctx: CanvasRenderingContext2D,
+    landmarks: HandLandmark[],
+    width: number,
+    height: number,
+    gesture: GestureType
+  ): void {
+    let color = '#8b5cf6';
+    if (gesture === 'OPEN') {
+      color = '#5eead4';
+    } else if (gesture === 'GRAB') {
+      color = '#ef4444';
+    }
+
+    landmarks.forEach(point => {
+      ctx.beginPath();
+      ctx.arc(point.x * width, point.y * height, 2, 0, Math.PI * 2);
+      ctx.fillStyle = '#ffffff';
+      ctx.fill();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    });
   }
 
   private drawDetectionArea(

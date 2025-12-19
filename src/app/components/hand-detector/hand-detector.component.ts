@@ -83,10 +83,10 @@ export class HandDetectorComponent implements OnDestroy {
     // Use mirrored frame if available, otherwise fall back to raw video
     const results = this.mediapipe.detect(mirroredFrame ?? video, now);
     
-    // Update camera overlay
-    this.visualizer.render(results, video);
+    // Update camera overlay with skeleton (dots and lines)
+    this.visualizer.renderSkeleton(results, video);
     
-    // Update hand overlay on 3D scene
+    // Update hand overlay on 3D scene with icon
     this.handVisualizer?.render(results, video);
 
     // Find right hand and update ball
