@@ -52,15 +52,15 @@ export class CameraService {
 
     const w = video.videoWidth;
     const h = video.videoHeight;
+    if (!w || !h) return null;
 
     if (this.mirrorCanvas.width !== w) this.mirrorCanvas.width = w;
     if (this.mirrorCanvas.height !== h) this.mirrorCanvas.height = h;
 
-    // Draw mirrored
-    this.mirrorCtx.save();
-    this.mirrorCtx.scale(-1, 1);
-    this.mirrorCtx.drawImage(video, -w, 0, w, h);
-    this.mirrorCtx.restore();
+    // Draw mirrored using setTransform (faster than save/restore)
+    this.mirrorCtx.setTransform(-1, 0, 0, 1, w, 0);
+    this.mirrorCtx.drawImage(video, 0, 0, w, h);
+    this.mirrorCtx.setTransform(1, 0, 0, 1, 0, 0);
 
     return this.mirrorCanvas;
   }

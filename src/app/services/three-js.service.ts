@@ -177,20 +177,14 @@ export class ThreeJsService implements OnDestroy {
     return this.ballGrabbed;
   }
 
+  /** Render a single frame (called from external animation loop) */
   render(loop: () => void): void {
     if (!this.renderer || !this.scene || !this.camera) {
       return;
     }
 
-    const tick = (): void => {
-      loop();
-      this.renderer!.render(this.scene!, this.camera!);
-      this.animationId = requestAnimationFrame(tick);
-    };
-
-    this.zone.runOutsideAngular(() => {
-      this.animationId = requestAnimationFrame(tick);
-    });
+    loop();
+    this.renderer.render(this.scene, this.camera);
   }
 
   add(object: THREE.Object3D): void {
