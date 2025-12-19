@@ -1,0 +1,61 @@
+<div class="hand-ui">
+  <!-- Main area: hand outline + gesture display -->
+  <div class="main-display panel">
+    <div class="outline-canvas-shell">
+      <canvas #outlineRef class="outline-canvas"></canvas>
+      <div class="gesture-overlay">
+        <div *ngFor="let hand of detectionSamples()" class="gesture-badge" [class.gesture-open]="hand.gesture === 'OPEN'" [class.gesture-grab]="hand.gesture === 'GRAB'">
+          <span class="gesture-icon">{{ hand.gesture === 'OPEN' ? '✋' : hand.gesture === 'GRAB' ? '✊' : '❓' }}</span>
+          <span class="gesture-label">{{ hand.handedness }} {{ hand.gesture }}</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Sidebar: controls + debug -->
+  <div class="sidebar flex-col">
+    <div class="panel flex-col">
+      <div class="status-row">
+        <span class="badge">Hand Detection</span>
+        <span class="badge">Gesture Recognition</span>
+      </div>
+
+      <div class="flex-col">
+        <div class="status-row">
+          <button class="btn btn--accent" (click)="start()" [disabled]="running">Start Camera</button>
+          <button class="btn" (click)="stop()" [disabled]="!running">Stop</button>
+        </div>
+
+        <div class="metrics">
+          <div class="metric"><strong>{{ metrics().fps }}</strong>FPS</div>
+          <div class="metric"><strong>{{ metrics().latencyMs }} ms</strong>Latency</div>
+          <div class="metric"><strong>{{ metrics().hands }}</strong>Hands</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel flex-col">
+      <h3>Camera</h3>
+      <div class="video-shell video-shell--small">
+        <video #videoRef muted playsinline></video>
+        <canvas #overlayRef></canvas>
+      </div>
+    </div>
+
+    <div class="panel flex-col">
+      <h3>Debug</h3>
+      <p *ngIf="!detectionSamples().length">No detections yet</p>
+      <div *ngFor="let hand of detectionSamples(); let i = index" class="metric">
+        <strong>Hand {{ i + 1 }} ({{ hand.handedness }}) - {{ hand.gesture }}</strong>
+        <span>Confidence: {{ (hand.confidence * 100) | number:'1.0-1' }}%</span>
+        <div class="finger-states">
+          <span [class.finger-up]="hand.fingerStates.thumb">👍</span>
+          <span [class.finger-up]="hand.fingerStates.index">☝️</span>
+          <span [class.finger-up]="hand.fingerStates.middle">🖕</span>
+          <span [class.finger-up]="hand.fingerStates.ring">💍</span>
+          <span [class.finger-up]="hand.fingerStates.pinky">🤙</span>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>

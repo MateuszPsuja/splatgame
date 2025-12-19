@@ -1,0 +1,139 @@
+import { Injectable, NgZone, OnDestroy } from '@angular/core';
+import { BehaviorSubject, Observable } from 'rxjs';
+import { HandDetectionResult, HandLandmark, GestureType, FingerStates } from '../models/hand-detection.types';
+
+// Lazy-loaded to avoid bundling until needed
+const MODEL_PATH = 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
+
+interface MediapipeState {
+  initialized: boolean;
+  error?: string;
+}
+
+@Injectable({ providedIn: 'root' })
+export class MediapipeService implements OnDestroy {
+  private landmarker: any; // typed lazily to avoid import-time issues
+  private stateSubject = new BehaviorSubject<MediapipeState>({ initialized: false });
+  readonly state$: Observable<MediapipeState> = this.stateSubject.asObservable();
+
+  private frameInFlight = false;
+
+  constructor(private readonly zone: NgZone) {}
+
+  async initialize(): Promise<void> {
+    if (this.landmarker) {
+      return;
+    }
+
+    try {
+      const vision = await import('@mediapipe/tasks-vision');
+      const filesetResolver = await vision.FilesetResolver.forVisionTasks(
+        'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.8/wasm'
+      );
+
+      this.landmarker = await vision.HandLandmarker.createFromOptions(filesetResolver, {
+        baseOptions: { modelAssetPath: MODEL_PATH },
+        numHands: 2,
+        runningMode: 'VIDEO',
+      });
+
+      this.stateSubject.next({ initialized: true });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Failed to initialize MediaPipe';
+      this.stateSubject.next({ initialized: false, error: message });
+      throw error;
+    }
+  }
+
+  detect(video: HTMLVideoElement, timestampMs: number): HandDetectionResult[] {
+    if (!this.landmarker || this.frameInFlight) {
+      return [];
+    }
+
+    try {
+      this.frameInFlight = true;
+      const result = this.landmarker.detectForVideo(video, timestampMs);
+      return this.toResults(result);
+    } finally {
+      this.frameInFlight = false;
+    }
+  }
+
+  private toResults(result: any): HandDetectionResult[] {
+    if (!result || !result.landmarks) {
+      return [];
+    }
+
+    return result.landmarks.map((landmarks: any[], index: number) => {
+      const handedness = result.handedness?.[index]?.[0]?.categoryName?.toUpperCase() === 'LEFT' ? 'LEFT' : 'RIGHT';
+      const confidence = result.handedness?.[index]?.[0]?.score ?? 0;
+      const mapped: HandLandmark[] = landmarks.map(l => ({
+        x: l.x,
+        y: l.y,
+        z: l.z,
+        visibility: l.visibility ?? 1,
+      }));
+
+      const fingerStates = this.detectFingerStates(mapped, handedness);
+      const gesture = this.classifyGesture(fingerStates);
+
+      return { landmarks: mapped, handedness, confidence, gesture, fingerStates };
+    });
+  }
+
+  /**
+   * Detect if each finger is extended or curled.
+   * Landmark indices:
+   * - Thumb: 1 (CMC), 2 (MCP), 3 (IP), 4 (TIP)
+   * - Index: 5 (MCP), 6 (PIP), 7 (DIP), 8 (TIP)
+   * - Middle: 9 (MCP), 10 (PIP), 11 (DIP), 12 (TIP)
+   * - Ring: 13 (MCP), 14 (PIP), 15 (DIP), 16 (TIP)
+   * - Pinky: 17 (MCP), 18 (PIP), 19 (DIP), 20 (TIP)
+   */
+  private detectFingerStates(landmarks: HandLandmark[], handedness: 'LEFT' | 'RIGHT'): FingerStates {
+    // For fingers (not thumb): extended if tip.y < pip.y (finger pointing up in image coords)
+    // For thumb: extended if tip.x is further from palm center than ip joint
+    
+    const isExtended = (tip: number, pip: number): boolean => {
+      return landmarks[tip].y < landmarks[pip].y;
+    };
+
+    // Thumb uses x-axis comparison (depends on handedness)
+    const thumbExtended = (): boolean => {
+      const tipX = landmarks[4].x;
+      const ipX = landmarks[3].x;
+      // For right hand (mirrored in camera): thumb tip should be to the left of IP joint
+      // For left hand: thumb tip should be to the right of IP joint
+      return handedness === 'RIGHT' ? tipX < ipX : tipX > ipX;
+    };
+
+    return {
+      thumb: thumbExtended(),
+      index: isExtended(8, 6),
+      middle: isExtended(12, 10),
+      ring: isExtended(16, 14),
+      pinky: isExtended(20, 18),
+    };
+  }
+
+  private classifyGesture(fingers: FingerStates): GestureType {
+    const extendedCount = [fingers.thumb, fingers.index, fingers.middle, fingers.ring, fingers.pinky]
+      .filter(Boolean).length;
+
+    if (extendedCount >= 4) {
+      return 'OPEN';
+    } else if (extendedCount <= 1) {
+      return 'GRAB';
+    }
+    return 'UNKNOWN';
+  }
+
+  ngOnDestroy(): void {
+    this.zone.runOutsideAngular(() => {
+      if (this.landmarker?.close) {
+        this.landmarker.close();
+      }
+      this.landmarker = null;
+    });
+  }
+}

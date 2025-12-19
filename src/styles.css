@@ -1,0 +1,21 @@
+:root {
+  --bg: #0a0f1c;
+  --fg: #e8f0ff;
+  --accent: #5eead4;
+  --accent-2: #8b5cf6;
+  --danger: #ef4444;
+  --panel: #11182b;
+  --muted: #8aa3c2;
+}
+
+html, body {
+  margin: 0;
+  height: 100%;
+  background: radial-gradient(circle at 20% 20%, #0f1a30, #050915 45%);
+  color: var(--fg);
+  font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+}
+
+a {
+  color: var(--accent);
+}
