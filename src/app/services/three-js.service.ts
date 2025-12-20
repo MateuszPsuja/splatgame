@@ -40,9 +40,9 @@ export class ThreeJsService implements OnDestroy {
 
   // Ball grab state
   private ballGrabbed = false;
-  private ballNormalizedX = 0.5; // Start center
-  private ballNormalizedY = 0.65; // Bottom area (visible)
-  private ballNormalizedZ = 0; // Z position
+  private ballNormalizedX = 0.5; // Start center X
+  private ballNormalizedY = 0.7; // Lower value for bottom, but visible
+  private ballNormalizedZ = 0; // Center of box on Z axis
 
   // Velocity tracking for throw mechanics
   private velocityTracker: VelocityTracker = {
@@ -71,7 +71,7 @@ export class ThreeJsService implements OnDestroy {
   private readonly SIDE_WALL_X = 2.8; // X boundary
   private readonly TOP_WALL_Y = 2.0; // Y top boundary
   private readonly BOTTOM_WALL_Y = -2.0; // Y bottom boundary
-  private readonly BALL_RADIUS = 0.5;
+  private readonly BALL_RADIUS = 0.3; // Smaller ball
 
   constructor(private readonly zone: NgZone) {}
 
@@ -157,7 +157,7 @@ export class ThreeJsService implements OnDestroy {
     }
     this.currentBallColor = color;
 
-    const geometry = new THREE.SphereGeometry(0.5, 32, 32);
+    const geometry = new THREE.SphereGeometry(this.BALL_RADIUS, 32, 32); // Use BALL_RADIUS
     const material = new THREE.MeshStandardMaterial({
       color: this.currentBallColor,
       metalness: 0.3,
@@ -170,8 +170,8 @@ export class ThreeJsService implements OnDestroy {
     const ball = new THREE.Mesh(geometry, material);
     const posX = (this.ballNormalizedX - 0.5) * 6;
     const posY = (0.5 - this.ballNormalizedY) * 4.5;
-    const posZ = 1.5 - this.ballNormalizedZ * 15;
-    ball.position.set(posX, posY, posZ);
+    const posZ = 1.5 + this.ballNormalizedZ * 15;
+    ball.position.set(posX, posY, Math.max(-1, Math.min(4, posZ)));
     scene.add(ball);
 
     this.ball = ball;
@@ -411,7 +411,7 @@ export class ThreeJsService implements OnDestroy {
 
     // Reset position to default
     this.ballNormalizedX = 0.5;
-    this.ballNormalizedY = 0.65;
+    this.ballNormalizedY = 0.7; // Lower value for bottom, but visible
     this.ballNormalizedZ = 0;
 
     // Reset physics
@@ -589,7 +589,7 @@ export class ThreeJsService implements OnDestroy {
     }
     
     this.ballNormalizedX = 0.5;
-    this.ballNormalizedY = 0.65;
+    this.ballNormalizedY = 0.7; // Lower value for bottom, but visible
     this.ballNormalizedZ = 0;
     
     this.ballPhysics = {
