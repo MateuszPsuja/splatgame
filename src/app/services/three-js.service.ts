@@ -21,6 +21,22 @@ export class ThreeJsService implements OnDestroy {
   private animationId?: number;
   private ball?: THREE.Mesh;
   private cube?: THREE.Mesh;
+  private splats: THREE.Mesh[] = [];
+  private currentBallColor = 0xff3366;
+  private ballDissolving = false;
+  private dissolveProgress = 0;
+
+  // Ball colors - vibrant paint colors
+  private readonly BALL_COLORS = [
+    0xff3366, // pink
+    0x33ff66, // green
+    0x3366ff, // blue
+    0xffff33, // yellow
+    0xff6633, // orange
+    0x33ffff, // cyan
+    0xff33ff, // magenta
+    0x66ff33, // lime
+  ];
 
   // Ball grab state
   private ballGrabbed = false;
@@ -44,10 +60,12 @@ export class ThreeJsService implements OnDestroy {
 
   // Physics constants
   private readonly THROW_MULTIPLIER = 6; // Amplify throw velocity
-  private readonly DAMPING = 0.95; // Velocity damping per frame
+  private readonly DAMPING = 0.98; // Velocity damping per frame (less friction)
+  private readonly DAMPING_Z = 0.995; // Less damping on Z to ensure ball reaches back wall
   private readonly GRAVITY = 0.001; // Slight gravity effect
   private readonly MIN_VELOCITY = 0.001; // Stop threshold
   private readonly MIN_THROW_VELOCITY = 0.1; // Minimum velocity to register as a throw
+  private readonly MIN_Z_VELOCITY = -0.08; // Minimum Z velocity to ensure ball reaches back wall
   private readonly BACK_WALL_Z = -4.5; // Z position of back wall (inside the box)
   private readonly FRONT_WALL_Z = 4.5; // Z position of front wall
   private readonly SIDE_WALL_X = 2.8; // X boundary
@@ -131,13 +149,22 @@ export class ThreeJsService implements OnDestroy {
     });
   }
 
-  private createBall(scene: THREE.Scene): void {
+  private createBall(scene: THREE.Scene, color?: number): void {
+    // Pick a random color, different from current if possible
+    if (color === undefined) {
+      const availableColors = this.BALL_COLORS.filter(c => c !== this.currentBallColor);
+      color = availableColors[Math.floor(Math.random() * availableColors.length)];
+    }
+    this.currentBallColor = color;
+
     const geometry = new THREE.SphereGeometry(0.5, 32, 32);
     const material = new THREE.MeshStandardMaterial({
-      color: 0xff3333,
+      color: this.currentBallColor,
       metalness: 0.3,
       roughness: 0.4,
-      emissive: 0x331111,
+      emissive: new THREE.Color(this.currentBallColor).multiplyScalar(0.2),
+      transparent: true,
+      opacity: 1,
     });
 
     const ball = new THREE.Mesh(geometry, material);
@@ -148,6 +175,8 @@ export class ThreeJsService implements OnDestroy {
     scene.add(ball);
 
     this.ball = ball;
+    this.ballDissolving = false;
+    this.dissolveProgress = 0;
   }
 
   /** Get ball position in normalized coords */
@@ -252,23 +281,16 @@ export class ThreeJsService implements OnDestroy {
       this.ballPhysics.velocityY = -avgVelocityY * this.THROW_MULTIPLIER * 0.2;
       this.ballPhysics.velocityZ = avgVelocityZ * this.THROW_MULTIPLIER * 0.8; // Z movement for throwing
       
-      // Always throw when released - apply minimum forward velocity if too weak
-      const totalVelocity = Math.sqrt(
-        this.ballPhysics.velocityX ** 2 + 
-        this.ballPhysics.velocityY ** 2 + 
-        this.ballPhysics.velocityZ ** 2
-      );
-
-      // If throw is too weak, give it a minimum forward push
-      if (totalVelocity < this.MIN_THROW_VELOCITY) {
-        this.ballPhysics.velocityZ = -0.15; // Gentle forward push toward back wall
+      // Ensure Z velocity is always negative (toward back wall) and strong enough to reach it
+      if (this.ballPhysics.velocityZ > this.MIN_Z_VELOCITY) {
+        this.ballPhysics.velocityZ = this.MIN_Z_VELOCITY;
       }
       
       this.ballPhysics.isFlying = true;
       console.log(`Throw velocity: X=${this.ballPhysics.velocityX.toFixed(3)}, Y=${this.ballPhysics.velocityY.toFixed(3)}, Z=${this.ballPhysics.velocityZ.toFixed(3)}`);
     } else {
       // No velocity samples - still throw with minimum velocity
-      this.ballPhysics.velocityZ = -0.15;
+      this.ballPhysics.velocityZ = this.MIN_Z_VELOCITY;
       this.ballPhysics.isFlying = true;
       console.log('No velocity data, applying minimum throw');
     }
@@ -279,6 +301,21 @@ export class ThreeJsService implements OnDestroy {
 
   /** Update ball physics - call this every frame */
   updatePhysics(): void {
+    // Handle dissolve animation
+    if (this.ballDissolving && this.ball) {
+      this.dissolveProgress += 0.05; // Speed of dissolve
+      
+      const material = this.ball.material as THREE.MeshStandardMaterial;
+      material.opacity = 1 - this.dissolveProgress;
+      this.ball.scale.setScalar(1 - this.dissolveProgress * 0.5); // Shrink while dissolving
+      
+      if (this.dissolveProgress >= 1) {
+        // Dissolve complete - remove old ball and spawn new one
+        this.spawnNewBall();
+      }
+      return;
+    }
+
     if (!this.ball || !this.ballPhysics.isFlying) return;
 
     // Apply velocity to ball position
@@ -289,31 +326,21 @@ export class ThreeJsService implements OnDestroy {
     // Apply gravity (ball falls down over time)
     this.ballPhysics.velocityY -= this.GRAVITY;
 
-    // Apply damping (air resistance)
+    // Apply damping (air resistance) - less on Z axis to ensure ball reaches back
     this.ballPhysics.velocityX *= this.DAMPING;
     this.ballPhysics.velocityY *= this.DAMPING;
-    this.ballPhysics.velocityZ *= this.DAMPING;
+    this.ballPhysics.velocityZ *= this.DAMPING_Z;
+
+    // Ensure Z velocity stays strong enough to reach back wall
+    if (this.ballPhysics.velocityZ > this.MIN_Z_VELOCITY) {
+      this.ballPhysics.velocityZ = this.MIN_Z_VELOCITY;
+    }
 
     // Collision detection with walls
     this.handleWallCollisions();
 
-    // Check if ball has stopped
-    const totalVelocity = Math.sqrt(
-      this.ballPhysics.velocityX ** 2 + 
-      this.ballPhysics.velocityY ** 2 + 
-      this.ballPhysics.velocityZ ** 2
-    );
-
-    if (totalVelocity < this.MIN_VELOCITY) {
-      this.ballPhysics.isFlying = false;
-      this.ballPhysics.velocityX = 0;
-      this.ballPhysics.velocityY = 0;
-      this.ballPhysics.velocityZ = 0;
-      
-      // Update normalized positions to match current ball position
-      this.syncNormalizedFromBallPosition();
-      console.log('Ball stopped');
-    }
+    // Don't stop the ball - let it always fly until it hits back wall
+    // The back wall collision handler will stop it
   }
 
   /** Handle collisions with box walls */
@@ -324,17 +351,23 @@ export class ThreeJsService implements OnDestroy {
     const radius = this.BALL_RADIUS;
     const bounceFactor = 0.3; // Energy loss on bounce
 
-    // Back wall collision (Z negative direction) - STOP completely, no bounce
-    if (pos.z - radius <= this.BACK_WALL_Z) {
+    // Back wall collision (Z negative direction) - Create splat and dissolve ball
+    if (pos.z - radius <= this.BACK_WALL_Z && !this.ballDissolving) {
+      // Create splat at impact position using ball's color
+      this.createSplat(pos.x, pos.y, this.currentBallColor);
+      
       pos.z = this.BACK_WALL_Z + radius;
-      // Stop all velocity - ball sticks to back wall
+      // Stop all velocity
       this.ballPhysics.velocityZ = 0;
       this.ballPhysics.velocityX = 0;
       this.ballPhysics.velocityY = 0;
       this.ballPhysics.isFlying = false;
-      this.syncNormalizedFromBallPosition();
-      console.log('Hit back wall - stopped!');
-      return; // Exit early since ball has stopped
+      
+      // Start dissolve animation
+      this.ballDissolving = true;
+      this.dissolveProgress = 0;
+      console.log('Hit back wall - dissolving!');
+      return;
     }
 
     // Front wall collision (Z positive direction)
@@ -364,6 +397,39 @@ export class ThreeJsService implements OnDestroy {
     }
   }
 
+  /** Spawn a new ball at default position with a different random color */
+  private spawnNewBall(): void {
+    if (!this.scene || !this.ball) return;
+
+    // Remove old ball
+    this.scene.remove(this.ball);
+    this.ball.geometry.dispose();
+    if (this.ball.material instanceof THREE.Material) {
+      this.ball.material.dispose();
+    }
+    this.ball = undefined;
+
+    // Reset position to default
+    this.ballNormalizedX = 0.5;
+    this.ballNormalizedY = 0.65;
+    this.ballNormalizedZ = 0;
+
+    // Reset physics
+    this.ballPhysics = {
+      velocityX: 0,
+      velocityY: 0,
+      velocityZ: 0,
+      isFlying: false,
+    };
+    this.ballGrabbed = false;
+    this.ballDissolving = false;
+    this.dissolveProgress = 0;
+
+    // Create new ball with different color
+    this.createBall(this.scene);
+    console.log('New ball spawned!');
+  }
+
   /** Sync normalized coordinates from ball's current 3D position */
   private syncNormalizedFromBallPosition(): void {
     if (!this.ball) return;
@@ -372,6 +438,104 @@ export class ThreeJsService implements OnDestroy {
     this.ballNormalizedX = (this.ball.position.x / 6) + 0.5;
     this.ballNormalizedY = 0.5 - (this.ball.position.y / 4.5);
     this.ballNormalizedZ = (this.ball.position.z - 1.5) / 15;
+  }
+
+  /** Create a paint splat on the back wall */
+  private createSplat(x: number, y: number, color: number): void {
+    if (!this.scene) return;
+    
+    // Create main splat circle with irregular shape
+    const splatGroup = new THREE.Group();
+    
+    // Main splat blob - slightly irregular
+    const mainRadius = 0.4 + Math.random() * 0.3;
+    const mainGeometry = new THREE.CircleGeometry(mainRadius, 32);
+    const mainMaterial = new THREE.MeshBasicMaterial({
+      color,
+      transparent: true,
+      opacity: 0.9,
+      side: THREE.DoubleSide,
+    });
+    const mainSplat = new THREE.Mesh(mainGeometry, mainMaterial);
+    splatGroup.add(mainSplat);
+
+    // Add smaller drips/splatters around the main blob
+    const numDrips = 5 + Math.floor(Math.random() * 8);
+    for (let i = 0; i < numDrips; i++) {
+      const dripRadius = 0.05 + Math.random() * 0.15;
+      const dripGeometry = new THREE.CircleGeometry(dripRadius, 16);
+      const dripMaterial = new THREE.MeshBasicMaterial({
+        color,
+        transparent: true,
+        opacity: 0.8,
+        side: THREE.DoubleSide,
+      });
+      const drip = new THREE.Mesh(dripGeometry, dripMaterial);
+      
+      // Position drips around the main splat
+      const angle = Math.random() * Math.PI * 2;
+      const distance = mainRadius + Math.random() * 0.5;
+      drip.position.x = Math.cos(angle) * distance;
+      drip.position.y = Math.sin(angle) * distance;
+      drip.position.z = 0.001 * i; // Slight z offset to prevent z-fighting
+      
+      splatGroup.add(drip);
+    }
+
+    // Add some elongated drips (paint running down)
+    const numRunningDrips = 2 + Math.floor(Math.random() * 3);
+    for (let i = 0; i < numRunningDrips; i++) {
+      const dripWidth = 0.03 + Math.random() * 0.06;
+      const dripHeight = 0.2 + Math.random() * 0.4;
+      const dripGeometry = new THREE.PlaneGeometry(dripWidth, dripHeight);
+      const dripMaterial = new THREE.MeshBasicMaterial({
+        color,
+        transparent: true,
+        opacity: 0.7,
+        side: THREE.DoubleSide,
+      });
+      const drip = new THREE.Mesh(dripGeometry, dripMaterial);
+      
+      // Position running drips below the main splat
+      drip.position.x = (Math.random() - 0.5) * mainRadius;
+      drip.position.y = -mainRadius - dripHeight / 2 - Math.random() * 0.2;
+      drip.position.z = 0.002;
+      
+      splatGroup.add(drip);
+    }
+
+    // Position the splat group on the back wall
+    splatGroup.position.set(x, y, this.BACK_WALL_Z + 0.01);
+    
+    // Add slight random rotation for variety
+    splatGroup.rotation.z = Math.random() * Math.PI * 2;
+    
+    this.scene.add(splatGroup);
+    this.splats.push(mainSplat); // Track for cleanup
+    
+    console.log(`Created splat at (${x.toFixed(2)}, ${y.toFixed(2)}) with color ${color.toString(16)}`);
+  }
+
+  /** Clear all splats from the scene */
+  clearSplats(): void {
+    if (!this.scene) return;
+    
+    // Remove all splat groups (parent of tracked splats)
+    for (const splat of this.splats) {
+      if (splat.parent) {
+        this.scene.remove(splat.parent);
+        splat.parent.traverse((child) => {
+          if (child instanceof THREE.Mesh) {
+            child.geometry.dispose();
+            if (child.material instanceof THREE.Material) {
+              child.material.dispose();
+            }
+          }
+        });
+      }
+    }
+    this.splats = [];
+    console.log('Cleared all splats');
   }
 
   /** Move ball to normalized position including z with smoothing */
@@ -410,18 +574,23 @@ export class ThreeJsService implements OnDestroy {
     return { ...this.ballPhysics };
   }
 
-  /** Reset ball to starting position */
+  /** Reset ball to starting position with a new random color */
   resetBall(): void {
-    if (!this.ball) return;
+    if (!this.scene) return;
+
+    // Remove old ball if exists
+    if (this.ball) {
+      this.scene.remove(this.ball);
+      this.ball.geometry.dispose();
+      if (this.ball.material instanceof THREE.Material) {
+        this.ball.material.dispose();
+      }
+      this.ball = undefined;
+    }
     
     this.ballNormalizedX = 0.5;
     this.ballNormalizedY = 0.65;
     this.ballNormalizedZ = 0;
-    
-    const posX = (this.ballNormalizedX - 0.5) * 6;
-    const posY = (0.5 - this.ballNormalizedY) * 4.5;
-    const posZ = 1.5 - this.ballNormalizedZ * 15;
-    this.ball.position.set(posX, posY, posZ);
     
     this.ballPhysics = {
       velocityX: 0,
@@ -430,6 +599,11 @@ export class ThreeJsService implements OnDestroy {
       isFlying: false,
     };
     this.ballGrabbed = false;
+    this.ballDissolving = false;
+    this.dissolveProgress = 0;
+    
+    // Create new ball with different color
+    this.createBall(this.scene);
     console.log('Ball reset to starting position');
   }
 
@@ -462,6 +636,10 @@ export class ThreeJsService implements OnDestroy {
       cancelAnimationFrame(this.animationId);
       this.animationId = undefined;
     }
+    
+    // Clear splats before disposing scene
+    this.clearSplats();
+    
     this.renderer?.dispose();
     this.renderer = undefined;
     this.scene = undefined;
