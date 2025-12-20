@@ -17,9 +17,10 @@
   <div class="sidebar" [class.collapsed]="sidebarCollapsed">
     <!-- Collapsed view -->
     <div class="sidebar-collapsed-content" *ngIf="sidebarCollapsed">
-      <button class="btn-icon" (click)="toggleSidebar()" title="Expand">◀</button>
+      <button class="btn-icon" (click)="toggleSidebar()" title="Expand">☰</button>
       <button class="btn-icon btn-icon--accent" (click)="start()" [disabled]="running" title="Start">▶</button>
       <button class="btn-icon" (click)="stop()" [disabled]="!running" title="Stop">⏹</button>
+      <button class="btn-icon" (click)="resetBall()" [disabled]="!running" title="Reset Ball">🔄</button>
       <div class="collapsed-metrics">
         <span title="FPS">{{ metrics().fps }}</span>
         <span title="Hands">🖐 {{ metrics().hands }}</span>
@@ -31,9 +32,10 @@
       <div class="panel flex-col">
         <div class="flex-col">
           <div class="status-row">
-            <button class="btn btn--accent" (click)="start()" [disabled]="running">Start Camera</button>
-            <button class="btn" (click)="stop()" [disabled]="!running">Stop</button>
-            <button class="btn btn-collapse" (click)="toggleSidebar()" title="Collapse">▶</button>
+            <button class="btn btn--accent" (click)="start()" [disabled]="running">▶ Start Camera</button>
+            <button class="btn" (click)="stop()" [disabled]="!running">⏹ Stop</button>
+            <button class="btn" (click)="resetBall()" [disabled]="!running">🔄 Reset Ball</button>
+            <button class="btn btn-collapse" (click)="toggleSidebar()" title="Collapse">✕</button>
           </div>
 
           <div class="metrics">

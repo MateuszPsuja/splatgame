@@ -75,6 +75,10 @@ export class HandDetectorComponent implements OnDestroy {
     this.threeJs.dispose();
   }
 
+  resetBall(): void {
+    this.threeJs.resetBall();
+  }
+
   private tick = (): void => {
     if (!this.running) return;
 
