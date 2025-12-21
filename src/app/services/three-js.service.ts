@@ -277,7 +277,7 @@ export class ThreeJsService implements OnDestroy {
 
       // Apply throw multiplier - primarily interested in Z (depth) movement
       // Negative Z velocity means moving toward camera, which should throw ball away (negative scene Z)
-      this.ballPhysics.velocityX = -avgVelocityX * this.THROW_MULTIPLIER * 0.25;
+      this.ballPhysics.velocityX = avgVelocityX * this.THROW_MULTIPLIER * 0.5; // increase horizontal sensitivity
       this.ballPhysics.velocityY = -avgVelocityY * this.THROW_MULTIPLIER * 0.2;
       this.ballPhysics.velocityZ = avgVelocityZ * this.THROW_MULTIPLIER * 0.8; // Z movement for throwing
       
@@ -543,7 +543,7 @@ export class ThreeJsService implements OnDestroy {
     if (!this.ball) return;
     
     // Smooth the values to reduce jitter (lerp toward target)
-    const smoothing = 0.3;
+    const smoothing = 0.45; // increase so ball follows hand more responsively
     this.ballNormalizedX += (x - this.ballNormalizedX) * smoothing;
     this.ballNormalizedY += (y - this.ballNormalizedY) * smoothing;
     this.ballNormalizedZ += (z - this.ballNormalizedZ) * smoothing;
