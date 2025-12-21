@@ -46,26 +46,28 @@
         </div>
       </div>
 
-      <div class="panel flex-col">
-        <h3>Camera</h3>
-        <div class="video-shell video-shell--small">
-          <video #videoRef muted playsinline></video>
-          <canvas #overlayRef></canvas>
+      <div [class.hidden]="!showDebugPanel">
+        <div class="panel flex-col">
+          <h3>Camera</h3>
+          <div class="video-shell video-shell--small">
+            <video #videoRef muted playsinline></video>
+            <canvas #overlayRef></canvas>
+          </div>
         </div>
-      </div>
 
-      <div class="panel flex-col">
-        <h3>Debug</h3>
-        <p *ngIf="!detectionSamples().length">No detections yet</p>
-        <div *ngFor="let hand of detectionSamples(); let i = index" class="metric">
-          <strong>Hand {{ i + 1 }} ({{ hand.handedness }}) - {{ hand.gesture }}</strong>
-          <span>Confidence: {{ (hand.confidence * 100) | number:'1.0-1' }}%</span>
-          <div class="finger-states">
-            <span [class.finger-up]="hand.fingerStates.thumb">👍</span>
-            <span [class.finger-up]="hand.fingerStates.index">☝️</span>
-            <span [class.finger-up]="hand.fingerStates.middle">🖕</span>
-            <span [class.finger-up]="hand.fingerStates.ring">💍</span>
-            <span [class.finger-up]="hand.fingerStates.pinky">🤙</span>
+        <div class="panel flex-col">
+          <h3>Debug</h3>
+          <p *ngIf="!detectionSamples().length">No detections yet</p>
+          <div *ngFor="let hand of detectionSamples(); let i = index" class="metric">
+            <strong>Hand {{ i + 1 }} ({{ hand.handedness }}) - {{ hand.gesture }}</strong>
+            <span>Confidence: {{ (hand.confidence * 100) | number:'1.0-1' }}%</span>
+            <div class="finger-states">
+              <span [class.finger-up]="hand.fingerStates.thumb">👍</span>
+              <span [class.finger-up]="hand.fingerStates.index">☝️</span>
+              <span [class.finger-up]="hand.fingerStates.middle">🖕</span>
+              <span [class.finger-up]="hand.fingerStates.ring">💍</span>
+              <span [class.finger-up]="hand.fingerStates.pinky">🤙</span>
+            </div>
           </div>
         </div>
       </div>

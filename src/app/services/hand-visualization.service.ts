@@ -14,21 +14,44 @@ const HAND_CONNECTIONS: Array<[number, number]> = [
 @Injectable({ providedIn: 'root' })
 export class HandVisualizationService {
   private ctx: CanvasRenderingContext2D | null = null;
+  private resizeObserver: ResizeObserver | null = null;
 
   attach(canvas: HTMLCanvasElement): void {
     this.ctx = canvas.getContext('2d');
     if (!this.ctx) {
       throw new Error('Unable to acquire 2D context');
     }
-    const ratio = window.devicePixelRatio || 1;
-    canvas.width = canvas.clientWidth * ratio;
-    canvas.height = canvas.clientHeight * ratio;
-    this.ctx.scale(ratio, ratio);
+
+    const resize = () => {
+      if (!this.ctx) return;
+      const ratio = window.devicePixelRatio || 1;
+      const w = Math.max(0, canvas.clientWidth);
+      const h = Math.max(0, canvas.clientHeight);
+      // set physical canvas size
+      canvas.width = Math.round(w * ratio);
+      canvas.height = Math.round(h * ratio);
+      // Reset any existing transform and scale for DPR
+      this.ctx.setTransform(1, 0, 0, 1, 0, 0);
+      this.ctx.scale(ratio, ratio);
+    };
+
+    // Initial resize (will handle cases where clientWidth/clientHeight are 0)
+    resize();
+
+    // Observe size changes so canvas can be resized when its container becomes visible
+    this.resizeObserver = new ResizeObserver(resize);
+    this.resizeObserver.observe(canvas);
   }
 
   clear(): void {
     if (!this.ctx) return;
     this.ctx.clearRect(0, 0, this.ctx.canvas.width, this.ctx.canvas.height);
+    // Stop observing when clearing to avoid leaks; attach() will recreate observer if needed
+    if (this.resizeObserver) {
+      try { this.resizeObserver.disconnect(); } catch (e) {}
+      this.resizeObserver = null;
+    }
+    this.ctx = null;
   }
 
   render(results: HandDetectionResult[], video: HTMLVideoElement): void {

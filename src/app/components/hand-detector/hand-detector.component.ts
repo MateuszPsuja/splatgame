@@ -26,7 +26,9 @@ export class HandDetectorComponent implements OnDestroy {
   readonly detectionSamples = signal<HandDetectionResult[]>([]);
 
   running = false;
-  sidebarCollapsed = false;
+  sidebarCollapsed = true; // start minimized
+  showDebugPanel = false; // hide camera/debug column by default
+  showRightColumn = true; // keep right column rendered but collapsed
 
   toggleSidebar(): void {
     this.sidebarCollapsed = !this.sidebarCollapsed;
