@@ -161,44 +161,7 @@ export class HandVisualizationService {
     // Clear the detection area (make it transparent)
     ctx.clearRect(padding, padding, width - padding * 2, height - padding * 2);
 
-    // Draw corner brackets
-    ctx.strokeStyle = 'rgba(94, 234, 212, 0.6)';
-    ctx.lineWidth = 3;
-    ctx.lineCap = 'round';
-
-    // Top-left corner
-    ctx.beginPath();
-    ctx.moveTo(padding, padding + cornerSize);
-    ctx.lineTo(padding, padding);
-    ctx.lineTo(padding + cornerSize, padding);
-    ctx.stroke();
-
-    // Top-right corner
-    ctx.beginPath();
-    ctx.moveTo(width - padding - cornerSize, padding);
-    ctx.lineTo(width - padding, padding);
-    ctx.lineTo(width - padding, padding + cornerSize);
-    ctx.stroke();
-
-    // Bottom-left corner
-    ctx.beginPath();
-    ctx.moveTo(padding, height - padding - cornerSize);
-    ctx.lineTo(padding, height - padding);
-    ctx.lineTo(padding + cornerSize, height - padding);
-    ctx.stroke();
-
-    // Bottom-right corner
-    ctx.beginPath();
-    ctx.moveTo(width - padding - cornerSize, height - padding);
-    ctx.lineTo(width - padding, height - padding);
-    ctx.lineTo(width - padding, height - padding - cornerSize);
-    ctx.stroke();
-
-    // Label
-    ctx.font = '12px system-ui, sans-serif';
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.5)';
-    ctx.textAlign = 'center';
-    ctx.fillText('DETECTION AREA', width / 2, height - padding + 14);
+    // NOTE: Corner brackets and label intentionally removed to simplify main screen UI.
   }
 
   private drawHandOutline(
