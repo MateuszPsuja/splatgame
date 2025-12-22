@@ -28,6 +28,14 @@ export class ThreeJsService implements OnDestroy {
   private targetInnerRadius = 0;
   private targetCenterX = 0;
   private targetCenterY = 0;
+  private targetRing?: THREE.Mesh;
+  private targetRingOriginalColor?: THREE.Color;
+
+  // Hit flash state
+  private hitFlashProgress = 0;
+  private readonly hitFlashDuration = 0.5; // seconds (approx, frame-based)
+  private hitLight?: THREE.PointLight;
+  private hitLightLife = 0;
   readonly targetHit$ = new Subject<void>();
   private currentBallColor = 0xff3366;
   private ballDissolving = false;
@@ -197,6 +205,8 @@ export class ThreeJsService implements OnDestroy {
     const ringMat = new THREE.MeshBasicMaterial({ color: 0x33ff66, transparent: true, opacity: 0.95, side: THREE.DoubleSide });
     const ring = new THREE.Mesh(ringGeom, ringMat);
     group.add(ring);
+    this.targetRing = ring;
+    this.targetRingOriginalColor = (ring.material as THREE.MeshBasicMaterial).color.clone();
 
     // Position group on back wall center
     group.position.set(0, 0, this.BACK_WALL_Z + 0.01);
@@ -391,7 +401,47 @@ export class ThreeJsService implements OnDestroy {
       return;
     }
 
-    if (!this.ball || !this.ballPhysics.isFlying) return;
+      // Update hit flash animation (ring scale + light falloff) even when ball isn't flying
+      if (this.hitFlashProgress > 0) {
+        const t = this.hitFlashProgress / this.hitFlashDuration; // 1 -> start, 0 -> end
+        const ease = Math.pow(t, 0.4);
+        if (this.targetRing) {
+          const scale = 1 + 0.6 * ease;
+          this.targetRing.scale.set(scale, scale, 1);
+          const mat = this.targetRing.material as THREE.MeshBasicMaterial;
+          if (this.targetRingOriginalColor) {
+            const flashCol = this.targetRingOriginalColor.clone().lerp(new THREE.Color(0x66ff88), 0.9 * ease);
+            mat.color.copy(flashCol);
+          }
+        }
+
+        if (this.hitLight) {
+          this.hitLight.intensity = 4 * ease;
+        }
+
+        this.hitFlashProgress -= 0.04;
+        if (this.hitFlashProgress <= 0) {
+          this.hitFlashProgress = 0;
+          if (this.targetRing) {
+            this.targetRing.scale.set(1, 1, 1);
+            const mat = this.targetRing.material as THREE.MeshBasicMaterial;
+            if (this.targetRingOriginalColor) mat.color.copy(this.targetRingOriginalColor);
+          }
+        }
+      }
+
+      // Update point light fade
+      if (this.hitLight) {
+        this.hitLightLife -= 0.04;
+        this.hitLightLife = Math.max(0, this.hitLightLife);
+        this.hitLight.intensity = this.hitLightLife * 3.5;
+        if (this.hitLightLife <= 0 && this.scene) {
+          this.scene.remove(this.hitLight);
+          this.hitLight = undefined;
+        }
+      }
+
+      if (!this.ball || !this.ballPhysics.isFlying) return;
 
     // Apply velocity to ball position
     this.ball.position.x += this.ballPhysics.velocityX;
@@ -435,7 +485,10 @@ export class ThreeJsService implements OnDestroy {
         const dy = pos.y - this.targetCenterY;
         const dist = Math.sqrt(dx * dx + dy * dy);
         if (this.targetOuterRadius > 0) {
-          hitTarget = dist >= this.targetInnerRadius && dist <= this.targetOuterRadius;
+          // Consider a hit if impact is inside the outer radius (inside the circle).
+          // Add a small epsilon tolerance to account for mapping/precision differences.
+          const eps = Math.max(0.05, this.targetOuterRadius * 0.05);
+          hitTarget = dist <= this.targetOuterRadius + eps;
         }
       } catch (e) {
         hitTarget = false;
@@ -446,7 +499,23 @@ export class ThreeJsService implements OnDestroy {
 
       if (hitTarget) {
         // Notify listeners that the target was hit
+        console.log('Target hit at', pos.x.toFixed(2), pos.y.toFixed(2));
         this.targetHit$.next();
+
+        // Trigger visual hit flash: scale the ring briefly and spawn a green point light
+        this.hitFlashProgress = this.hitFlashDuration;
+        // create / reset hit light
+        if (this.scene) {
+          if (this.hitLight) {
+            this.scene.remove(this.hitLight);
+            this.hitLight.dispose && (this.hitLight.dispose as any)();
+            this.hitLight = undefined;
+          }
+          this.hitLight = new THREE.PointLight(0x66ff88, 3, 6, 2);
+          this.hitLight.position.set(pos.x, pos.y, this.BACK_WALL_Z + 0.5);
+          this.scene.add(this.hitLight);
+          this.hitLightLife = 1.0; // life scalar (will be ramped down in update)
+        }
       }
       
       pos.z = this.BACK_WALL_Z + radius;
