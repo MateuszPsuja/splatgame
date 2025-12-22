@@ -106,8 +106,9 @@
 
 .main-display {
   display: flex;
-  align-items: center;
-  justify-content: center;
+  flex-direction: column; /* stack header above scene */
+  align-items: stretch;
+  justify-content: flex-start;
   min-height: 0;
   min-width: 0;
   overflow: hidden;
@@ -122,6 +123,30 @@
   border-radius: 12px;
   overflow: hidden;
   background: #0a0f1c;
+}
+
+/* Header above the scene frame containing text/score */
+.scene-header {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  padding: 8px 0 12px 0;
+}
+
+.score-inline {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+  font-size: 18px;
+  font-weight: 800;
+  color: #a7ff83; /* score color */
+  background: rgba(0,0,0,0.45);
+  padding: 10px 18px; /* inner padding */
+  border-radius: 12px;
+  border: 1px solid rgba(255,255,255,0.04);
+  text-align: center;
+  box-shadow: 0 6px 18px rgba(0,0,0,0.45);
 }
 
 @media (max-width: 600px) {

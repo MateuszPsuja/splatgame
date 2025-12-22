@@ -1,5 +1,6 @@
 import { Injectable, NgZone, OnDestroy } from '@angular/core';
 import * as THREE from 'three';
+import { Subject } from 'rxjs';
 
 interface VelocityTracker {
   positions: { x: number; y: number; z: number; time: number }[];
@@ -23,6 +24,11 @@ export class ThreeJsService implements OnDestroy {
   private cube?: THREE.Mesh;
   private splats: THREE.Mesh[] = [];
   private target?: THREE.Group;
+  private targetOuterRadius = 0;
+  private targetInnerRadius = 0;
+  private targetCenterX = 0;
+  private targetCenterY = 0;
+  readonly targetHit$ = new Subject<void>();
   private currentBallColor = 0xff3366;
   private ballDissolving = false;
   private dissolveProgress = 0;
@@ -201,6 +207,11 @@ export class ThreeJsService implements OnDestroy {
 
     this.scene.add(group);
     this.target = group;
+    // store geometry values for hit testing
+    this.targetOuterRadius = outerRadius;
+    this.targetInnerRadius = innerRadius;
+    this.targetCenterX = 0;
+    this.targetCenterY = 0;
     console.log(`Created target on back wall with radius ${radius.toFixed(2)}`);
   }
 
@@ -417,8 +428,26 @@ export class ThreeJsService implements OnDestroy {
 
     // Back wall collision (Z negative direction) - Create splat and dissolve ball
     if (pos.z - radius <= this.BACK_WALL_Z && !this.ballDissolving) {
+      // Check if impact hits target ring
+      let hitTarget = false;
+      try {
+        const dx = pos.x - this.targetCenterX;
+        const dy = pos.y - this.targetCenterY;
+        const dist = Math.sqrt(dx * dx + dy * dy);
+        if (this.targetOuterRadius > 0) {
+          hitTarget = dist >= this.targetInnerRadius && dist <= this.targetOuterRadius;
+        }
+      } catch (e) {
+        hitTarget = false;
+      }
+
       // Create splat at impact position using ball's color
       this.createSplat(pos.x, pos.y, this.currentBallColor);
+
+      if (hitTarget) {
+        // Notify listeners that the target was hit
+        this.targetHit$.next();
+      }
       
       pos.z = this.BACK_WALL_Z + radius;
       // Stop all velocity

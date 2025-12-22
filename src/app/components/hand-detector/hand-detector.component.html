@@ -1,6 +1,9 @@
 <div class="hand-ui" [class.sidebar-collapsed]="sidebarCollapsed">
   <!-- Main area: 3D scene (inside cube with ball) + hand overlay -->
   <div class="main-display panel">
+    <div class="scene-header">
+      <div class="score-inline" aria-live="polite">Score: {{ score }}</div>
+    </div>
     <div class="scene-shell">
       <canvas #sceneRef class="scene-canvas"></canvas>
       <canvas #handOverlayRef class="hand-overlay-canvas"></canvas>
