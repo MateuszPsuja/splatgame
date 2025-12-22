@@ -63,10 +63,18 @@ export class HandVisualizationService {
     const canvasW = ctx.canvas.width / (window.devicePixelRatio || 1);
     const canvasH = ctx.canvas.height / (window.devicePixelRatio || 1);
 
-    // Draw detection area boundary
+    // Draw detection area boundary (no-op by default)
     this.drawDetectionArea(ctx, canvasW, canvasH);
 
-    results.forEach(result => {
+    // Only render right-hand icons on the main scene overlay to avoid showing left-hand visuals
+    const rightHands = results.filter(r => r.handedness === 'RIGHT');
+    rightHands.forEach(result => {
+      // Compute average normalized X of landmarks to ensure the hand is on the right half
+      const avgX = result.landmarks.reduce((s, p) => s + p.x, 0) / Math.max(1, result.landmarks.length);
+      if (avgX <= 0.5) {
+        // Likely a misclassified left-hand on the left side; skip drawing
+        return;
+      }
       this.drawHandOutline(ctx, result.landmarks, canvasW, canvasH, result.handedness, result.gesture);
     });
 
@@ -151,17 +159,9 @@ export class HandVisualizationService {
     width: number,
     height: number
   ): void {
-    const padding = 20;
-    const cornerSize = 30;
-
-    // Semi-transparent background outside detection zone
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.3)';
-    ctx.fillRect(0, 0, width, height);
-
-    // Clear the detection area (make it transparent)
-    ctx.clearRect(padding, padding, width - padding * 2, height - padding * 2);
-
-    // NOTE: Corner brackets and label intentionally removed to simplify main screen UI.
+    // Overlay removed per user request: no semi-transparent background,
+    // no corner brackets, and no label.
+    return;
   }
 
   private drawHandOutline(

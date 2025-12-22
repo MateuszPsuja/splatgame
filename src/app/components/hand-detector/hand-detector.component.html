@@ -4,12 +4,7 @@
     <div class="scene-shell">
       <canvas #sceneRef class="scene-canvas"></canvas>
       <canvas #handOverlayRef class="hand-overlay-canvas"></canvas>
-      <div class="gesture-overlay">
-        <div *ngFor="let hand of detectionSamples()" class="gesture-badge" [class.gesture-open]="hand.gesture === 'OPEN'" [class.gesture-grab]="hand.gesture === 'GRAB'">
-          <span class="gesture-icon">{{ hand.gesture === 'OPEN' ? '✋' : hand.gesture === 'GRAB' ? '✊' : '❓' }}</span>
-          <span class="gesture-label">{{ hand.handedness }} {{ hand.gesture }}</span>
-        </div>
-      </div>
+      <!-- Gesture badges removed from main scene per user request -->
     </div>
   </div>
 

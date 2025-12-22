@@ -22,6 +22,7 @@ export class ThreeJsService implements OnDestroy {
   private ball?: THREE.Mesh;
   private cube?: THREE.Mesh;
   private splats: THREE.Mesh[] = [];
+  private target?: THREE.Group;
   private currentBallColor = 0xff3366;
   private ballDissolving = false;
   private dissolveProgress = 0;
@@ -87,9 +88,15 @@ export class ThreeJsService implements OnDestroy {
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0x0a0f1c);
+      // Make scene available to helper methods before further setup
+      this.scene = scene;
 
     const camera = new THREE.PerspectiveCamera(90, width / height, 0.1, 1000);
     camera.position.set(0, 0, 3); // Moved back to see more of the room
+
+    // Assign renderer and camera early so helpers can compute pixel-to-world sizes
+    this.renderer = renderer;
+    this.camera = camera;
 
     // Ambient light for overall illumination
     const ambientLight = new THREE.AmbientLight(0xffffff, 0.5);
@@ -106,9 +113,8 @@ export class ThreeJsService implements OnDestroy {
     // Create the red ball
     this.createBall(scene);
 
-    this.renderer = renderer;
-    this.scene = scene;
-    this.camera = camera;
+    // Create the target on the back wall (after renderer & camera assigned)
+    this.createTarget();
   }
 
   private createRoom(scene: THREE.Scene): void {
@@ -138,6 +144,64 @@ export class ThreeJsService implements OnDestroy {
     const lineMaterial = new THREE.LineBasicMaterial({ color: 0x5eead4, opacity: 0.3, transparent: true });
     const wireframe = new THREE.LineSegments(edges, lineMaterial);
     scene.add(wireframe);
+  }
+
+  /** Create a circular target on the back wall. Size ~1/4 of usable back-wall width. */
+  private createTarget(): void {
+    if (!this.scene) return;
+
+    // Remove existing target if present
+    if (this.target) {
+      this.scene.remove(this.target);
+      this.target.traverse((c) => {
+        if ((c as any).geometry) (c as any).geometry.dispose && (c as any).geometry.dispose();
+        if ((c as any).material instanceof THREE.Material) (c as any).material.dispose && (c as any).material.dispose();
+      });
+      this.target = undefined;
+    }
+
+    // Back wall available width (scene units) = 2 * SIDE_WALL_X
+    const backWidth = this.SIDE_WALL_X * 2;
+    // Make diameter two times bigger (user requested)
+    const diameter = backWidth * 0.5; // 1/2 of back wall width
+    const radius = diameter / 2;
+
+    // Create a group to contain ring + center
+    const group = new THREE.Group();
+
+    // Compute ring thickness so it visually appears ~3px on screen.
+    let thicknessWorld = 0.02; // fallback thickness in world units
+    try {
+      if (this.camera && this.renderer) {
+        const canvasPixelHeight = this.renderer.domElement.clientHeight || window.innerHeight;
+        const cameraFovRad = (this.camera.fov * Math.PI) / 180;
+        const distance = Math.abs((this.camera.position.z) - this.BACK_WALL_Z);
+        const viewHeightAtDistance = 2 * distance * Math.tan(cameraFovRad / 2);
+        const pixelsPerUnit = canvasPixelHeight / viewHeightAtDistance;
+        thicknessWorld = 3 / pixelsPerUnit; // 3 px -> world units
+      }
+    } catch (e) {
+      // ignore and use fallback
+    }
+
+    const outerRadius = radius;
+    const innerRadius = Math.max(0.001, outerRadius - thicknessWorld);
+    const ringGeom = new THREE.RingGeometry(innerRadius, outerRadius, 128);
+    // Green line, no center circle, slightly emissive for visibility
+    const ringMat = new THREE.MeshBasicMaterial({ color: 0x33ff66, transparent: true, opacity: 0.95, side: THREE.DoubleSide });
+    const ring = new THREE.Mesh(ringGeom, ringMat);
+    group.add(ring);
+
+    // Position group on back wall center
+    group.position.set(0, 0, this.BACK_WALL_Z + 0.01);
+    group.rotation.set(0, 0, 0);
+
+    // Slightly increase renderOrder to ensure visibility over wall texture
+    group.traverse((c) => { if ((c as any).renderOrder !== undefined) (c as any).renderOrder = 10; });
+
+    this.scene.add(group);
+    this.target = group;
+    console.log(`Created target on back wall with radius ${radius.toFixed(2)}`);
   }
 
   private createWallMaterial(color: number): THREE.MeshStandardMaterial {
@@ -639,6 +703,16 @@ export class ThreeJsService implements OnDestroy {
     
     // Clear splats before disposing scene
     this.clearSplats();
+
+    // Remove target if present
+    if (this.target && this.scene) {
+      this.scene.remove(this.target);
+      this.target.traverse((c) => {
+        if ((c as any).geometry) (c as any).geometry.dispose && (c as any).geometry.dispose();
+        if ((c as any).material instanceof THREE.Material) (c as any).material.dispose && (c as any).material.dispose();
+      });
+      this.target = undefined;
+    }
     
     this.renderer?.dispose();
     this.renderer = undefined;

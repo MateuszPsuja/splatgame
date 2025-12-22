@@ -97,8 +97,9 @@ export class HandDetectorComponent implements OnDestroy {
     // Update camera overlay with skeleton (dots and lines)
     this.visualizer.renderSkeleton(results, video);
     
-    // Update hand overlay on 3D scene with icon
-    this.handVisualizer?.render(results, video);
+    // Update hand overlay on 3D scene with icon (only show right hand)
+    const rightOnly = results.filter(h => h.handedness === 'RIGHT');
+    this.handVisualizer?.render(rightOnly, video);
 
     // Find right hand and update ball
     const rightHand = results.find(h => h.handedness === 'RIGHT');
