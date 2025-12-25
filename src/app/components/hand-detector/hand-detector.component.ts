@@ -102,19 +102,18 @@ export class HandDetectorComponent implements OnDestroy {
     // Update camera overlay with skeleton (dots and lines)
     this.visualizer.renderSkeleton(results, video);
     
-    // Update hand overlay on 3D scene with icon (only show right hand)
-    const rightOnly = results.filter(h => h.handedness === 'RIGHT');
-    this.handVisualizer?.render(rightOnly, video);
+    // Update hand overlay on 3D scene with icon (render all detected hands)
+    this.handVisualizer?.render(results, video);
 
-    // Find right hand and update ball
-    const rightHand = results.find(h => h.handedness === 'RIGHT');
-    if (rightHand) {
+    // Prefer RIGHT hand for interaction, but fall back to the first detected hand (supports left-hand users)
+    const primaryHand = results.find(h => h.handedness === 'RIGHT') ?? results[0];
+    if (primaryHand) {
       // Calculate bounding box center of all hand landmarks
       let minX = Infinity, maxX = -Infinity;
       let minY = Infinity, maxY = -Infinity;
       let minZ = Infinity, maxZ = -Infinity;
       
-      for (const lm of rightHand.landmarks) {
+      for (const lm of primaryHand.landmarks) {
         minX = Math.min(minX, lm.x);
         maxX = Math.max(maxX, lm.x);
         minY = Math.min(minY, lm.y);
@@ -128,9 +127,11 @@ export class HandDetectorComponent implements OnDestroy {
       const centerY = (minY + maxY) / 2;
       const centerZ = (minZ + maxZ) / 2;
       
-      const isGrabbing = rightHand.gesture === 'GRAB';
+      const isGrabbing = primaryHand.gesture === 'GRAB';
       // Pass bounding box center coordinates - let three.js handle the mapping
-      this.threeJs.updateBall(centerX, centerY, centerZ, isGrabbing, true);
+      // Pass whether this is a right hand so threeJs can handle handedness if needed
+      const isRight = primaryHand.handedness === 'RIGHT';
+      this.threeJs.updateBall(centerX, centerY, centerZ, isGrabbing, isRight);
     }
 
     // Render 3D scene

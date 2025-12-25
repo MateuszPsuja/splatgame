@@ -678,6 +678,8 @@ export class ThreeJsService implements OnDestroy {
     console.log(`Created splat at (${x.toFixed(2)}, ${y.toFixed(2)}) with color ${color.toString(16)}`);
   }
 
+  
+
   /** Clear all splats from the scene */
   clearSplats(): void {
     if (!this.scene) return;
@@ -811,6 +813,8 @@ export class ThreeJsService implements OnDestroy {
       });
       this.target = undefined;
     }
+
+    // No particle bursts to clean up (particle effect removed)
     
     this.renderer?.dispose();
     this.renderer = undefined;

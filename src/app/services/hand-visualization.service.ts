@@ -66,15 +66,9 @@ export class HandVisualizationService {
     // Draw detection area boundary (no-op by default)
     this.drawDetectionArea(ctx, canvasW, canvasH);
 
-    // Only render right-hand icons on the main scene overlay to avoid showing left-hand visuals
+    // Render only right-hand icons on the main scene overlay
     const rightHands = results.filter(r => r.handedness === 'RIGHT');
     rightHands.forEach(result => {
-      // Compute average normalized X of landmarks to ensure the hand is on the right half
-      const avgX = result.landmarks.reduce((s, p) => s + p.x, 0) / Math.max(1, result.landmarks.length);
-      if (avgX <= 0.5) {
-        // Likely a misclassified left-hand on the left side; skip drawing
-        return;
-      }
       this.drawHandOutline(ctx, result.landmarks, canvasW, canvasH, result.handedness, result.gesture);
     });
 
