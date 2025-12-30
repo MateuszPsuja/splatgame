@@ -37,6 +37,7 @@ export class ThreeJsService implements OnDestroy {
   private hitLight?: THREE.PointLight;
   private hitLightLife = 0;
   readonly targetHit$ = new Subject<void>();
+  readonly targetMiss$ = new Subject<void>();
   private currentBallColor = 0xff3366;
   private ballDissolving = false;
   private dissolveProgress = 0;
@@ -528,6 +529,10 @@ export class ThreeJsService implements OnDestroy {
       // Start dissolve animation
       this.ballDissolving = true;
       this.dissolveProgress = 0;
+      // If not a hit on the target, count as a miss
+      if (!hitTarget) {
+        try { this.targetMiss$.next(); } catch (e) { /* ignore */ }
+      }
       console.log('Hit back wall - dissolving!');
       return;
     }

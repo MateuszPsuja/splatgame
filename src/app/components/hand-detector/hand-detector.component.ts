@@ -25,6 +25,7 @@ export class HandDetectorComponent implements OnDestroy {
   readonly metrics = signal<FrameMetrics>({ fps: 0, latencyMs: 0, hands: 0 });
   readonly detectionSamples = signal<HandDetectionResult[]>([]);
   score = 0;
+  misses = 0;
 
   running = false;
   sidebarCollapsed = true; // start minimized
@@ -48,6 +49,10 @@ export class HandDetectorComponent implements OnDestroy {
     // Subscribe to target hit events to update score
     this.threeJs.targetHit$.pipe(takeUntil(this.destroy$)).subscribe(() => {
       this.score += 1;
+    });
+    // Subscribe to target miss events to update miss counter
+    this.threeJs.targetMiss$.pipe(takeUntil(this.destroy$)).subscribe(() => {
+      this.misses += 1;
     });
   }
 
