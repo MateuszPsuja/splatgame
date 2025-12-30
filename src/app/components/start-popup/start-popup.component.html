@@ -1,9 +1,10 @@
 <div class="popup-overlay" *ngIf="visible">
   <div class="popup-content">
-    <h2>Ready to Play?</h2>
-    <p class="lead">Hold an open palm to the camera and keep it centered.</p>
+    <h2>{{ title }}</h2>
+    <p class="lead" *ngIf="subtitle">{{ subtitle }}</p>
+    <p class="lead" *ngIf="showScore"><strong>Your score</strong>: {{ score }}</p>
     <div class="actions">
-      <button class="btn-start" (click)="onStart()">Play</button>
+      <button class="btn-start" (click)="onStart()">{{ buttonText }}</button>
     </div>
   </div>
 </div>

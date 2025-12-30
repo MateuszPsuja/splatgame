@@ -10,6 +10,13 @@ import { Component, EventEmitter, Input, Output } from '@angular/core';
 })
 export class StartPopupComponent {
   @Input() visible = true;
+  // Reusable title/subtitle and score display for both initial and game-over popups
+  @Input() title = 'Ready to Play?';
+  @Input() subtitle?: string;
+  @Input() showScore = false;
+  @Input() score = 0;
+  @Input() buttonText = 'Play';
+
   @Output() start = new EventEmitter<void>();
 
   onStart() {

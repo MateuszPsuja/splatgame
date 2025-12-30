@@ -1,5 +1,5 @@
 import { CommonModule } from '@angular/common';
-import { Component, ElementRef, OnDestroy, ViewChild, signal } from '@angular/core';
+import { Component, ElementRef, EventEmitter, OnDestroy, Output, ViewChild, signal } from '@angular/core';
 import { Subject, takeUntil } from 'rxjs';
 import { CameraService } from '../../services/camera.service';
 import { MediapipeService } from '../../services/mediapipe.service';
@@ -25,7 +25,10 @@ export class HandDetectorComponent implements OnDestroy {
   readonly metrics = signal<FrameMetrics>({ fps: 0, latencyMs: 0, hands: 0 });
   readonly detectionSamples = signal<HandDetectionResult[]>([]);
   score = 0;
-  misses = 0;
+  // Start misses as a countdown from 5
+  misses = 5;
+
+  @Output() gameOver = new EventEmitter<number>();
 
   running = false;
   sidebarCollapsed = true; // start minimized
@@ -50,9 +53,16 @@ export class HandDetectorComponent implements OnDestroy {
     this.threeJs.targetHit$.pipe(takeUntil(this.destroy$)).subscribe(() => {
       this.score += 1;
     });
-    // Subscribe to target miss events to update miss counter
+    // Subscribe to target miss events to update miss counter (count down)
     this.threeJs.targetMiss$.pipe(takeUntil(this.destroy$)).subscribe(() => {
-      this.misses += 1;
+      if (this.misses > 0) {
+        this.misses -= 1;
+      }
+      // When misses reach zero, stop the game and emit game-over with the score
+      if (this.misses === 0) {
+        this.stop();
+        this.gameOver.emit(this.score);
+      }
     });
   }
 
@@ -85,6 +95,14 @@ export class HandDetectorComponent implements OnDestroy {
     this.visualizer.clear();
     this.handVisualizer?.clear();
     this.threeJs.dispose();
+  }
+
+  // Reset game state for a new play session
+  resetGame(): void {
+    this.stop();
+    this.score = 0;
+    this.misses = 5;
+    this.threeJs.resetBall();
   }
 
   resetBall(): void {
