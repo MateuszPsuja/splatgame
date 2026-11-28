@@ -197,8 +197,6 @@ export class HandVisualizationService {
       color = '#ef4444';
     }
 
-    const iconSize = 60 * clampedScale;
-    
     ctx.save();
     ctx.translate(centerX, centerY);
     ctx.scale(clampedScale, clampedScale);
@@ -209,6 +207,20 @@ export class HandVisualizationService {
     ctx.lineWidth = 3;
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
+    ctx.shadowColor = color;
+    ctx.shadowBlur = gesture === 'GRAB' ? 22 : 12;
+
+    // A quiet proximity reticle makes the gesture readable without exposing debug landmarks.
+    if (gesture === 'GRAB') {
+      ctx.beginPath();
+      ctx.arc(0, 0, 41, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(255, 78, 120, 0.7)';
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([4, 5]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.strokeStyle = color;
+    }
 
     if (gesture === 'GRAB') {
       // Fist icon - simple rounded rectangle with thumb

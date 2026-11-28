@@ -2,14 +2,28 @@
   <!-- Main area: 3D scene (inside cube with ball) + hand overlay -->
   <div class="main-display panel">
     <div class="scene-header">
+      <div class="game-ident">
+        <span class="game-ident__kicker">Gesture arcade</span>
+        <strong>SPLAT<span>//</span>LAB</strong>
+      </div>
       <div class="score-inline" aria-live="polite">
-        <div class="score-item">Score: <span class="score-value">{{ score }}</span></div>
-        <div class="score-item missed-item">Missed: <span class="missed-value">{{ misses }}</span></div>
+        <div class="score-item">
+          <span class="score-label">Score</span>
+          <span class="score-value">{{ score | number:'2.0-0' }}</span>
+        </div>
+        <div class="lives-item" aria-label="Lives remaining">
+          <span class="score-label">Paint left</span>
+          <div class="life-drops">
+            <span *ngFor="let life of lives" class="life-drop" [class.life-drop--empty]="life >= misses"></span>
+          </div>
+        </div>
       </div>
     </div>
     <div class="scene-shell">
       <canvas #sceneRef class="scene-canvas"></canvas>
       <canvas #handOverlayRef class="hand-overlay-canvas"></canvas>
+      <div class="scene-corners" aria-hidden="true"></div>
+      <div class="scene-caption" *ngIf="!running">ARM THE CAMERA · MAKE A FIST TO GRAB · RELEASE TO SPLAT</div>
       <!-- Gesture badges removed from main scene per user request -->
     </div>
   </div>
@@ -22,6 +36,9 @@
       <button class="btn-icon" [class.btn-icon--accent]="running" (click)="start()" [disabled]="running" title="Start">▶</button>
       <button class="btn-icon" (click)="stop()" [disabled]="!running" title="Stop">⏹</button>
       <button class="btn-icon" (click)="resetBall()" [disabled]="!running" title="Reset Ball">🔄</button>
+      <button class="btn-icon" (click)="toggleAudio()" [attr.aria-label]="audio.isMuted ? 'Unmute sound' : 'Mute sound'" [title]="audio.isMuted ? 'Unmute sound' : 'Mute sound'">
+        {{ audio.isMuted ? '🔇' : '🔊' }}
+      </button>
       <div class="collapsed-metrics">
         <span title="FPS">{{ metrics().fps }}</span>
         <span title="Hands">🖐 {{ metrics().hands }}</span>
@@ -36,6 +53,9 @@
             <button class="btn" [class.btn--accent]="running" (click)="start()" [disabled]="running" title="Start">▶</button>
             <button class="btn" (click)="stop()" [disabled]="!running" title="Stop">⏹</button>
             <button class="btn" (click)="resetBall()" [disabled]="!running" title="Reset Ball">🔄</button>
+            <button class="btn" (click)="toggleAudio()" [attr.aria-label]="audio.isMuted ? 'Unmute sound' : 'Mute sound'" [title]="audio.isMuted ? 'Unmute sound' : 'Mute sound'">
+              {{ audio.isMuted ? '🔇 Unmute' : '🔊 Sound' }}
+            </button>
             <button class="btn btn-collapse" (click)="toggleSidebar()" title="Collapse">✕</button>
           </div>
 
@@ -44,6 +64,10 @@
             <div class="metric"><strong>{{ metrics().latencyMs }} ms</strong>Latency</div>
             <div class="metric"><strong>{{ metrics().hands }}</strong>Hands</div>
           </div>
+          <label class="audio-volume" for="audio-volume">
+            <span>Volume</span>
+            <input id="audio-volume" type="range" min="0" max="100" step="1" [value]="audio.masterVolume * 100" (input)="setAudioVolume($any($event.target).value)" [disabled]="audio.isMuted" />
+          </label>
         </div>
       </div>
 

@@ -1,10 +1,11 @@
 import { CommonModule } from '@angular/common';
-import { Component, ElementRef, EventEmitter, OnDestroy, Output, ViewChild, signal } from '@angular/core';
+import { AfterViewInit, Component, ElementRef, EventEmitter, OnDestroy, Output, ViewChild, signal } from '@angular/core';
 import { Subject, takeUntil } from 'rxjs';
 import { CameraService } from '../../services/camera.service';
 import { MediapipeService } from '../../services/mediapipe.service';
 import { HandVisualizationService } from '../../services/hand-visualization.service';
 import { ThreeJsService } from '../../services/three-js.service';
+import { AudioService } from '../../services/audio.service';
 import { FrameMetrics, HandDetectionResult } from '../../models/hand-detection.types';
 
 @Component({
@@ -14,7 +15,7 @@ import { FrameMetrics, HandDetectionResult } from '../../models/hand-detection.t
   templateUrl: './hand-detector.component.html',
   styleUrls: ['./hand-detector.component.css'],
 })
-export class HandDetectorComponent implements OnDestroy {
+export class HandDetectorComponent implements AfterViewInit, OnDestroy {
   @ViewChild('videoRef', { static: true }) videoRef!: ElementRef<HTMLVideoElement>;
   @ViewChild('overlayRef', { static: true }) overlayRef!: ElementRef<HTMLCanvasElement>;
   @ViewChild('sceneRef', { static: true }) sceneRef!: ElementRef<HTMLCanvasElement>;
@@ -24,6 +25,7 @@ export class HandDetectorComponent implements OnDestroy {
 
   readonly metrics = signal<FrameMetrics>({ fps: 0, latencyMs: 0, hands: 0 });
   readonly detectionSamples = signal<HandDetectionResult[]>([]);
+  readonly lives = [0, 1, 2, 3, 4];
   score = 0;
   // Start misses as a countdown from 5
   misses = 5;
@@ -45,16 +47,19 @@ export class HandDetectorComponent implements OnDestroy {
     readonly camera: CameraService,
     readonly mediapipe: MediapipeService,
     private readonly visualizer: HandVisualizationService,
-    private readonly threeJs: ThreeJsService
+    private readonly threeJs: ThreeJsService,
+    readonly audio: AudioService,
   ) {
     this.camera.state$.pipe(takeUntil(this.destroy$)).subscribe();
     this.mediapipe.state$.pipe(takeUntil(this.destroy$)).subscribe();
     // Subscribe to target hit events to update score
     this.threeJs.targetHit$.pipe(takeUntil(this.destroy$)).subscribe(() => {
       this.score += 1;
+      this.audio.playHit();
     });
     // Subscribe to target miss events to update miss counter (count down)
     this.threeJs.targetMiss$.pipe(takeUntil(this.destroy$)).subscribe(() => {
+      this.audio.playMiss();
       if (this.misses > 0) {
         this.misses -= 1;
       }
@@ -64,10 +69,17 @@ export class HandDetectorComponent implements OnDestroy {
         this.gameOver.emit(this.score);
       }
     });
+    this.threeJs.ballGrabbed$.pipe(takeUntil(this.destroy$)).subscribe(() => this.audio.playGrab());
+    this.threeJs.ballThrown$.pipe(takeUntil(this.destroy$)).subscribe(() => this.audio.playThrow());
+  }
+
+  ngAfterViewInit(): void {
+    this.renderPreview();
   }
 
   async start(): Promise<void> {
     if (this.running) return;
+    await this.audio.initialize();
     const video = this.videoRef.nativeElement;
     const overlayCanvas = this.overlayRef.nativeElement;
     const sceneCanvas = this.sceneRef.nativeElement;
@@ -89,12 +101,13 @@ export class HandDetectorComponent implements OnDestroy {
     this.tick();
   }
 
-  stop(): void {
+  stop(showPreview = true): void {
     this.running = false;
     this.camera.stop();
     this.visualizer.clear();
     this.handVisualizer?.clear();
     this.threeJs.dispose();
+    if (showPreview) this.renderPreview();
   }
 
   // Reset game state for a new play session
@@ -107,6 +120,21 @@ export class HandDetectorComponent implements OnDestroy {
 
   resetBall(): void {
     this.threeJs.resetBall();
+  }
+
+  toggleAudio(): void {
+    this.audio.toggleMuted();
+  }
+
+  setAudioVolume(value: string): void {
+    this.audio.setVolume(Number(value) / 100);
+  }
+
+  private renderPreview(): void {
+    const canvas = this.sceneRef?.nativeElement;
+    if (!canvas) return;
+    this.threeJs.init(canvas);
+    this.threeJs.render(() => {});
   }
 
   private tick = (): void => {
@@ -171,6 +199,6 @@ export class HandDetectorComponent implements OnDestroy {
   ngOnDestroy(): void {
     this.destroy$.next();
     this.destroy$.complete();
-    this.stop();
+    this.stop(false);
   }
 }

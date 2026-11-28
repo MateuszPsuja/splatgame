@@ -14,6 +14,28 @@ interface BallPhysics {
   isFlying: boolean;
 }
 
+interface PaintDroplet {
+  mesh: THREE.Mesh;
+  velocity: THREE.Vector2;
+  age: number;
+  duration: number;
+  spin: number;
+}
+
+interface SplatImpact {
+  group: THREE.Group;
+  mainSplat: THREE.Mesh;
+  shine: THREE.Mesh;
+  runningDrips: Array<{ mesh: THREE.Mesh; anchorY: number; finalY: number; delay: number }>;
+  age: number;
+}
+
+interface ImpactRing {
+  mesh: THREE.Mesh;
+  age: number;
+  duration: number;
+}
+
 @Injectable({ providedIn: 'root' })
 export class ThreeJsService implements OnDestroy {
   private renderer?: THREE.WebGLRenderer;
@@ -23,6 +45,9 @@ export class ThreeJsService implements OnDestroy {
   private ball?: THREE.Mesh;
   private cube?: THREE.Mesh;
   private splats: THREE.Mesh[] = [];
+  private paintDroplets: PaintDroplet[] = [];
+  private splatImpacts: SplatImpact[] = [];
+  private impactRings: ImpactRing[] = [];
   private target?: THREE.Group;
   private targetOuterRadius = 0;
   private targetInnerRadius = 0;
@@ -30,6 +55,7 @@ export class ThreeJsService implements OnDestroy {
   private targetCenterY = 0;
   private targetRing?: THREE.Mesh;
   private targetRingOriginalColor?: THREE.Color;
+  private targetHalo?: THREE.Mesh;
 
   // Hit flash state
   private hitFlashProgress = 0;
@@ -38,6 +64,8 @@ export class ThreeJsService implements OnDestroy {
   private hitLightLife = 0;
   readonly targetHit$ = new Subject<void>();
   readonly targetMiss$ = new Subject<void>();
+  readonly ballGrabbed$ = new Subject<void>();
+  readonly ballThrown$ = new Subject<void>();
   private currentBallColor = 0xff3366;
   private ballDissolving = false;
   private dissolveProgress = 0;
@@ -97,12 +125,15 @@ export class ThreeJsService implements OnDestroy {
     const width = canvas.clientWidth;
     const height = canvas.clientHeight;
 
-    const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+    const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false });
     renderer.setSize(width, height, false);
     renderer.setPixelRatio(window.devicePixelRatio);
+    // three@0.128 exposes outputEncoding while the installed type package uses the newer API.
+    (renderer as any).outputEncoding = (THREE as any).sRGBEncoding;
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x0a0f1c);
+    scene.background = new THREE.Color(0x070a14);
+    scene.fog = new THREE.FogExp2(0x070a14, 0.055);
       // Make scene available to helper methods before further setup
       this.scene = scene;
 
@@ -114,13 +145,16 @@ export class ThreeJsService implements OnDestroy {
     this.camera = camera;
 
     // Ambient light for overall illumination
-    const ambientLight = new THREE.AmbientLight(0xffffff, 0.5);
+    const ambientLight = new THREE.AmbientLight(0x9eb5ff, 0.72);
     scene.add(ambientLight);
 
     // Point light at center
-    const pointLight = new THREE.PointLight(0xffffff, 1.2, 100);
-    pointLight.position.set(0, 2, 2);
+    const pointLight = new THREE.PointLight(0x55f7de, 2.1, 24);
+    pointLight.position.set(-2.5, 1.5, 2);
     scene.add(pointLight);
+    const paintLight = new THREE.PointLight(0xff4e78, 1.5, 18);
+    paintLight.position.set(2.4, -0.5, -1.5);
+    scene.add(paintLight);
 
     // Create the inside-of-cube room
     this.createRoom(scene);
@@ -159,6 +193,14 @@ export class ThreeJsService implements OnDestroy {
     const lineMaterial = new THREE.LineBasicMaterial({ color: 0x5eead4, opacity: 0.3, transparent: true });
     const wireframe = new THREE.LineSegments(edges, lineMaterial);
     scene.add(wireframe);
+
+    // The play-space floor gives throws a sense of depth without adding heavy textures.
+    const floorGrid = new THREE.GridHelper(8, 20, 0x245f76, 0x14253a);
+    floorGrid.position.set(0, this.BOTTOM_WALL_Y - 0.03, -0.2);
+    const gridMaterial = floorGrid.material as THREE.LineBasicMaterial;
+    gridMaterial.transparent = true;
+    gridMaterial.opacity = 0.38;
+    scene.add(floorGrid);
   }
 
   /** Create a circular target on the back wall. Size ~1/4 of usable back-wall width. */
@@ -202,12 +244,37 @@ export class ThreeJsService implements OnDestroy {
     const outerRadius = radius;
     const innerRadius = Math.max(0.001, outerRadius - thicknessWorld);
     const ringGeom = new THREE.RingGeometry(innerRadius, outerRadius, 128);
-    // Green line, no center circle, slightly emissive for visibility
+    // Layered target: a soft backplate, scanning ring, and radial ticks.
+    const haloGeom = new THREE.CircleGeometry(outerRadius * 1.22, 64);
+    const haloMat = new THREE.MeshBasicMaterial({ color: 0x55f7de, transparent: true, opacity: 0.08, side: THREE.DoubleSide });
+    const halo = new THREE.Mesh(haloGeom, haloMat);
+    halo.position.z = -0.008;
+    group.add(halo);
+    this.targetHalo = halo;
+
+    const discGeom = new THREE.CircleGeometry(innerRadius * 0.82, 64);
+    const discMat = new THREE.MeshBasicMaterial({ color: 0x142a39, transparent: true, opacity: 0.78, side: THREE.DoubleSide });
+    const disc = new THREE.Mesh(discGeom, discMat);
+    disc.position.z = 0.002;
+    group.add(disc);
+
     const ringMat = new THREE.MeshBasicMaterial({ color: 0x33ff66, transparent: true, opacity: 0.95, side: THREE.DoubleSide });
     const ring = new THREE.Mesh(ringGeom, ringMat);
     group.add(ring);
     this.targetRing = ring;
     this.targetRingOriginalColor = (ring.material as THREE.MeshBasicMaterial).color.clone();
+
+    for (let i = 0; i < 12; i++) {
+      const angle = (i / 12) * Math.PI * 2;
+      const tick = new THREE.Mesh(
+        new THREE.PlaneGeometry(i % 3 === 0 ? 0.052 : 0.025, i % 3 === 0 ? 0.22 : 0.12),
+        new THREE.MeshBasicMaterial({ color: i % 3 === 0 ? 0xd9ff50 : 0x55f7de, transparent: true, opacity: 0.72, side: THREE.DoubleSide }),
+      );
+      const tickDistance = outerRadius + 0.17;
+      tick.position.set(Math.cos(angle) * tickDistance, Math.sin(angle) * tickDistance, 0.004);
+      tick.rotation.z = -angle + Math.PI / 2;
+      group.add(tick);
+    }
 
     // Position group on back wall center
     group.position.set(0, 0, this.BACK_WALL_Z + 0.01);
@@ -244,10 +311,12 @@ export class ThreeJsService implements OnDestroy {
     this.currentBallColor = color;
 
     const geometry = new THREE.SphereGeometry(this.BALL_RADIUS, 32, 32); // Use BALL_RADIUS
-    const material = new THREE.MeshStandardMaterial({
+    const material = new THREE.MeshPhysicalMaterial({
       color: this.currentBallColor,
-      metalness: 0.3,
-      roughness: 0.4,
+      metalness: 0.12,
+      roughness: 0.23,
+      clearcoat: 0.72,
+      clearcoatRoughness: 0.18,
       emissive: new THREE.Color(this.currentBallColor).multiplyScalar(0.2),
       transparent: true,
       opacity: 1,
@@ -296,6 +365,7 @@ export class ThreeJsService implements OnDestroy {
     if (!this.ballGrabbed && isGrabbing && this.isHandNearBall(handX, handY)) {
       this.ballGrabbed = true;
       this.velocityTracker.positions = []; // Reset velocity tracking
+      this.ballGrabbed$.next();
       console.log('Ball grabbed!');
     }
 
@@ -309,6 +379,7 @@ export class ThreeJsService implements OnDestroy {
     if (this.ballGrabbed && !isGrabbing) {
       this.ballGrabbed = false;
       this.calculateAndApplyThrowVelocity();
+      this.ballThrown$.next();
       console.log('Ball released with throw!');
     }
   }
@@ -387,6 +458,14 @@ export class ThreeJsService implements OnDestroy {
 
   /** Update ball physics - call this every frame */
   updatePhysics(): void {
+    this.updateImpactEffects();
+    if (this.target) {
+      this.target.rotation.z += 0.0025;
+      if (this.targetHalo) {
+        const haloMat = this.targetHalo.material as THREE.MeshBasicMaterial;
+        haloMat.opacity = 0.06 + ((Math.sin(performance.now() * 0.003) + 1) * 0.025);
+      }
+    }
     // Handle dissolve animation
     if (this.ballDissolving && this.ball) {
       this.dissolveProgress += 0.05; // Speed of dissolve
@@ -614,9 +693,20 @@ export class ThreeJsService implements OnDestroy {
     // Create main splat circle with irregular shape
     const splatGroup = new THREE.Group();
     
-    // Main splat blob - slightly irregular
+    // Main splat blob: an irregular silhouette looks much more like thrown paint than a circle.
     const mainRadius = 0.4 + Math.random() * 0.3;
-    const mainGeometry = new THREE.CircleGeometry(mainRadius, 32);
+    const splatShape = new THREE.Shape();
+    const pointCount = 14;
+    for (let i = 0; i < pointCount; i++) {
+      const angle = (i / pointCount) * Math.PI * 2;
+      const radius = mainRadius * (0.72 + Math.random() * 0.42);
+      const px = Math.cos(angle) * radius;
+      const py = Math.sin(angle) * radius;
+      if (i === 0) splatShape.moveTo(px, py);
+      else splatShape.lineTo(px, py);
+    }
+    splatShape.closePath();
+    const mainGeometry = new THREE.ShapeGeometry(splatShape, 24);
     const mainMaterial = new THREE.MeshBasicMaterial({
       color,
       transparent: true,
@@ -625,6 +715,13 @@ export class ThreeJsService implements OnDestroy {
     });
     const mainSplat = new THREE.Mesh(mainGeometry, mainMaterial);
     splatGroup.add(mainSplat);
+
+    const shine = new THREE.Mesh(
+      new THREE.CircleGeometry(mainRadius * 0.17, 16),
+      new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.2, side: THREE.DoubleSide }),
+    );
+    shine.position.set(-mainRadius * 0.2, mainRadius * 0.26, 0.008);
+    splatGroup.add(shine);
 
     // Add smaller drips/splatters around the main blob
     const numDrips = 5 + Math.floor(Math.random() * 8);
@@ -650,6 +747,7 @@ export class ThreeJsService implements OnDestroy {
     }
 
     // Add some elongated drips (paint running down)
+    const runningDrips: Array<{ mesh: THREE.Mesh; anchorY: number; finalY: number; delay: number }> = [];
     const numRunningDrips = 2 + Math.floor(Math.random() * 3);
     for (let i = 0; i < numRunningDrips; i++) {
       const dripWidth = 0.03 + Math.random() * 0.06;
@@ -663,12 +761,16 @@ export class ThreeJsService implements OnDestroy {
       });
       const drip = new THREE.Mesh(dripGeometry, dripMaterial);
       
-      // Position running drips below the main splat
+      // Grow the long drips down from the splat after the impact bloom.
       drip.position.x = (Math.random() - 0.5) * mainRadius;
-      drip.position.y = -mainRadius - dripHeight / 2 - Math.random() * 0.2;
+      const anchorY = -mainRadius + 0.02;
+      const finalY = -mainRadius - dripHeight / 2 - Math.random() * 0.2;
+      drip.position.y = anchorY;
       drip.position.z = 0.002;
+      drip.scale.y = 0.05;
       
       splatGroup.add(drip);
+      runningDrips.push({ mesh: drip, anchorY, finalY, delay: 10 + i * 5 + Math.random() * 6 });
     }
 
     // Position the splat group on the back wall
@@ -676,11 +778,111 @@ export class ThreeJsService implements OnDestroy {
     
     // Add slight random rotation for variety
     splatGroup.rotation.z = Math.random() * Math.PI * 2;
+    splatGroup.scale.setScalar(0.08);
     
     this.scene.add(splatGroup);
     this.splats.push(mainSplat); // Track for cleanup
+    this.splatImpacts.push({ group: splatGroup, mainSplat, shine, runningDrips, age: 0 });
+    this.createImpactBurst(x, y, color);
     
     console.log(`Created splat at (${x.toFixed(2)}, ${y.toFixed(2)}) with color ${color.toString(16)}`);
+  }
+
+  /** Run the brief, high-energy part of every paint impact. */
+  private updateImpactEffects(): void {
+    for (let i = this.splatImpacts.length - 1; i >= 0; i--) {
+      const impact = this.splatImpacts[i];
+      impact.age += 1;
+      const bloom = Math.min(impact.age / 11, 1);
+      // Overshoot once, then settle: paint should feel elastic, not like a UI scale animation.
+      const scale = bloom < 1
+        ? 0.08 + 0.92 * (1 - Math.pow(1 - bloom, 3)) + Math.sin(bloom * Math.PI) * 0.14
+        : 1;
+      const wobble = impact.age < 18 ? Math.sin(impact.age * 0.45) * 0.025 : 0;
+      impact.group.scale.set(scale * (1 + wobble), scale * (1 - wobble * 0.8), 1);
+
+      const mainMaterial = impact.mainSplat.material as THREE.MeshBasicMaterial;
+      mainMaterial.opacity = Math.min(0.92, 0.22 + bloom * 0.7);
+      const shineMaterial = impact.shine.material as THREE.MeshBasicMaterial;
+      shineMaterial.opacity = Math.max(0.08, 0.34 - impact.age * 0.008);
+
+      impact.runningDrips.forEach(({ mesh, anchorY, finalY, delay }) => {
+        const grow = Math.max(0, Math.min(1, (impact.age - delay) / 18));
+        const eased = 1 - Math.pow(1 - grow, 2);
+        mesh.scale.y = Math.max(0.05, eased);
+        mesh.position.y = anchorY + (finalY - anchorY) * eased;
+      });
+
+      if (impact.age > 52) this.splatImpacts.splice(i, 1);
+    }
+
+    for (let i = this.paintDroplets.length - 1; i >= 0; i--) {
+      const droplet = this.paintDroplets[i];
+      droplet.age += 1;
+      droplet.mesh.position.x += droplet.velocity.x;
+      droplet.mesh.position.y += droplet.velocity.y;
+      droplet.velocity.y -= 0.0045;
+      droplet.mesh.rotation.z += droplet.spin;
+      const life = droplet.age / droplet.duration;
+      droplet.mesh.scale.setScalar(1 + life * 0.75);
+      (droplet.mesh.material as THREE.MeshBasicMaterial).opacity = Math.max(0, 0.95 - life * 1.1);
+
+      if (life >= 1) {
+        this.scene?.remove(droplet.mesh);
+        droplet.mesh.geometry.dispose();
+        (droplet.mesh.material as THREE.Material).dispose();
+        this.paintDroplets.splice(i, 1);
+      }
+    }
+
+    for (let i = this.impactRings.length - 1; i >= 0; i--) {
+      const ring = this.impactRings[i];
+      ring.age += 1;
+      const life = ring.age / ring.duration;
+      const scale = 0.4 + life * 3.2;
+      ring.mesh.scale.setScalar(scale);
+      (ring.mesh.material as THREE.MeshBasicMaterial).opacity = Math.max(0, 0.58 * (1 - life) * (1 - life));
+      if (life >= 1) {
+        this.scene?.remove(ring.mesh);
+        ring.mesh.geometry.dispose();
+        (ring.mesh.material as THREE.Material).dispose();
+        this.impactRings.splice(i, 1);
+      }
+    }
+  }
+
+  /** Create the transient droplets and expanding ring that sell the paint impact. */
+  private createImpactBurst(x: number, y: number, color: number): void {
+    if (!this.scene) return;
+
+    const ring = new THREE.Mesh(
+      new THREE.RingGeometry(0.06, 0.105, 40),
+      new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.58, side: THREE.DoubleSide }),
+    );
+    ring.position.set(x, y, this.BACK_WALL_Z + 0.025);
+    this.scene.add(ring);
+    this.impactRings.push({ mesh: ring, age: 0, duration: 18 });
+
+    const dropletCount = 18 + Math.floor(Math.random() * 9);
+    for (let i = 0; i < dropletCount; i++) {
+      const angle = Math.random() * Math.PI * 2;
+      const speed = 0.025 + Math.random() * 0.075;
+      const radius = 0.018 + Math.random() * 0.052;
+      const droplet = new THREE.Mesh(
+        new THREE.CircleGeometry(radius, 10),
+        new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.95, side: THREE.DoubleSide }),
+      );
+      droplet.position.set(x + Math.cos(angle) * 0.08, y + Math.sin(angle) * 0.08, this.BACK_WALL_Z + 0.035 + i * 0.0005);
+      droplet.scale.setScalar(0.35 + Math.random() * 0.35);
+      this.scene.add(droplet);
+      this.paintDroplets.push({
+        mesh: droplet,
+        velocity: new THREE.Vector2(Math.cos(angle) * speed, Math.sin(angle) * speed + 0.012),
+        age: 0,
+        duration: 12 + Math.random() * 16,
+        spin: (Math.random() - 0.5) * 0.35,
+      });
+    }
   }
 
   
@@ -704,6 +906,19 @@ export class ThreeJsService implements OnDestroy {
       }
     }
     this.splats = [];
+    for (const droplet of this.paintDroplets) {
+      this.scene.remove(droplet.mesh);
+      droplet.mesh.geometry.dispose();
+      (droplet.mesh.material as THREE.Material).dispose();
+    }
+    this.paintDroplets = [];
+    for (const ring of this.impactRings) {
+      this.scene.remove(ring.mesh);
+      ring.mesh.geometry.dispose();
+      (ring.mesh.material as THREE.Material).dispose();
+    }
+    this.impactRings = [];
+    this.splatImpacts = [];
     console.log('Cleared all splats');
   }
 

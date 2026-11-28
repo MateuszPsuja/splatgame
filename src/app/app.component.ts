@@ -1,6 +1,7 @@
 import { Component, ViewChild } from '@angular/core';
 import { HandDetectorComponent } from './components/hand-detector/hand-detector.component';
 import { StartPopupComponent } from './components/start-popup/start-popup.component';
+import { AudioService } from './services/audio.service';
 
 @Component({
   selector: 'app-root',
@@ -23,6 +24,8 @@ import { StartPopupComponent } from './components/start-popup/start-popup.compon
 export class AppComponent {
   @ViewChild('detector') detector!: HandDetectorComponent;
 
+  constructor(private readonly audio: AudioService) {}
+
   showPopup = true;
   popupTitle = 'Ready to Play?';
   popupSubtitle: string | undefined = 'Hold an open palm to the camera and keep it centered.';
@@ -41,6 +44,7 @@ export class AppComponent {
   }
 
   onGameOver(finalScore: number): void {
+    this.audio.playGameOver();
     this.popupTitle = 'Game Over';
     this.popupSubtitle = undefined;
     this.popupShowScore = true;

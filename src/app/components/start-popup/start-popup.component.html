@@ -1,10 +1,18 @@
 <div class="popup-overlay" *ngIf="visible">
   <div class="popup-content">
+    <div class="paint-stamp" aria-hidden="true">SPLAT<span>//</span>LAB</div>
+    <div class="paint-sun" aria-hidden="true"></div>
     <h2>{{ title }}</h2>
     <p class="lead" *ngIf="subtitle">{{ subtitle }}</p>
-    <p class="lead" *ngIf="showScore"><strong>Your score</strong>: {{ score }}</p>
-    <div class="actions">
-      <button class="btn-start" (click)="onStart()">{{ buttonText }}</button>
+    <p class="final-score" *ngIf="showScore"><span>Final score</span><strong>{{ score }}</strong></p>
+    <div class="how-to" *ngIf="!showScore" aria-label="How to play">
+      <div><b>01</b><span>Open palm<br>to track</span></div>
+      <div><b>02</b><span>Fist near<br>the paint</span></div>
+      <div><b>03</b><span>Release<br>to splat</span></div>
     </div>
+    <div class="actions">
+      <button class="btn-start" (click)="onStart()"><span>{{ buttonText }}</span><b>↗</b></button>
+    </div>
+    <p class="permission-note" *ngIf="!showScore">Camera required · Right hand recommended</p>
   </div>
 </div>
