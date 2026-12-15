@@ -6,6 +6,10 @@
         <strong>SPLAT<span>//</span>LAB</strong>
       </div>
       <div class="score-inline" aria-live="polite">
+        <div class="combo-item" *ngIf="streak >= 2" [class.combo-item--hot]="multiplier >= 3">
+          <span class="score-label">Combo</span>
+          <span class="combo-value">&times;{{ multiplier }}</span>
+        </div>
         <div class="score-item">
           <span class="score-label">Score</span>
           <span class="score-value">{{ score | number:'2.0-0' }}</span>
@@ -21,6 +25,30 @@
     <div class="scene-shell">
       <canvas #sceneRef class="scene-canvas"></canvas>
       <canvas #handOverlayRef class="hand-overlay-canvas"></canvas>
+      <!-- Rising score popups anchored to impact screen positions -->
+      <div class="popup-layer" aria-hidden="true">
+        @for (p of popups(); track p.id) {
+          <div
+            class="score-popup"
+            [class.score-popup--bullseye]="p.bullseye"
+            [style.left]="p.x + '%'"
+            [style.top]="p.y + '%'"
+            [style.color]="p.color"
+            [style.font-size]="p.scale * 22 + 'px'"
+          >
+            <span class="score-popup__text">{{ p.text }}</span>
+            @if (p.combo) {
+              <span class="score-popup__combo">{{ p.combo }}</span>
+            }
+          </div>
+        }
+      </div>
+      <!-- Red vignette flash on a miss -->
+      <div class="miss-vignette-layer" aria-hidden="true">
+        @for (f of missFlashes(); track f) {
+          <div class="miss-vignette"></div>
+        }
+      </div>
       <div class="scene-corners" aria-hidden="true"></div>
       <div class="scene-caption" *ngIf="!running">ARM THE CAMERA · MAKE A FIST TO GRAB · RELEASE TO SPLAT</div>
       <!-- Gesture badges removed from main scene per user request -->

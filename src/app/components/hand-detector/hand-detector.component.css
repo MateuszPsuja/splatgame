@@ -427,3 +427,87 @@
   opacity: 1;
   filter: grayscale(0);
 }
+
+/* ---- Score popups (rising "+N ×M" at impact position) ---- */
+.popup-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 5;
+}
+
+.score-popup {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  font-family: 'Bungee', Impact, sans-serif;
+  font-weight: 700;
+  white-space: nowrap;
+  text-shadow: 0 2px 8px rgba(0, 0, 0, 0.6), 0 0 14px currentColor;
+  animation: popup-rise 0.95s cubic-bezier(0.2, 0.7, 0.3, 1) forwards;
+  will-change: transform, opacity;
+}
+
+.score-popup__combo {
+  font-size: 0.62em;
+  opacity: 0.92;
+}
+
+.score-popup--bullseye .score-popup__text {
+  -webkit-text-stroke: 1px rgba(255, 255, 255, 0.35);
+}
+
+@keyframes popup-rise {
+  0% { opacity: 0; transform: translate(-50%, -30%) scale(0.4); }
+  18% { opacity: 1; transform: translate(-50%, -55%) scale(1.15); }
+  100% { opacity: 0; transform: translate(-50%, -140%) scale(1); }
+}
+
+/* ---- Miss red vignette flash ---- */
+.miss-vignette-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 4;
+}
+
+.miss-vignette {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(ellipse at center, rgba(255, 40, 60, 0) 42%, rgba(255, 30, 55, 0.5) 100%);
+  animation: miss-flash 0.5s ease-out forwards;
+}
+
+@keyframes miss-flash {
+  0% { opacity: 0; }
+  18% { opacity: 1; }
+  100% { opacity: 0; }
+}
+
+/* ---- Combo indicator in the score header ---- */
+.combo-item {
+  display: grid;
+  text-align: right;
+  animation: combo-pop 0.3s ease-out;
+}
+
+.combo-value {
+  color: #55f7de;
+  font-family: 'Bungee', Impact, sans-serif;
+  font-size: 20px;
+  line-height: 1;
+  text-shadow: 0 0 12px rgba(85, 247, 222, 0.6);
+}
+
+.combo-item--hot .combo-value {
+  color: #ffd24a;
+  text-shadow: 0 0 14px rgba(255, 210, 74, 0.75);
+}
+
+@keyframes combo-pop {
+  0% { transform: scale(0.6); opacity: 0; }
+  100% { transform: scale(1); opacity: 1; }
+}

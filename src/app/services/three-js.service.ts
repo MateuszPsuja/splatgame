@@ -1,6 +1,13 @@
 import { Injectable, NgZone, OnDestroy } from '@angular/core';
 import * as THREE from 'three';
 import { Subject } from 'rxjs';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass';
+import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass';
+import { GammaCorrectionShader } from 'three/examples/jsm/shaders/GammaCorrectionShader';
+import { ParticlePools } from '../three/particle-pools';
+import { createSplatGeometry, createSplatMaterial } from '../three/splat-shader';
 
 interface VelocityTracker {
   positions: { x: number; y: number; z: number; time: number }[];
@@ -14,26 +21,30 @@ interface BallPhysics {
   isFlying: boolean;
 }
 
-interface PaintDroplet {
+/** A single shader-driven splat quad living on the back wall. */
+interface SplatEntry {
   mesh: THREE.Mesh;
-  velocity: THREE.Vector2;
+  material: THREE.ShaderMaterial;
   age: number;
-  duration: number;
-  spin: number;
+  settled: boolean;
+  miss: boolean;
 }
 
-interface SplatImpact {
-  group: THREE.Group;
-  mainSplat: THREE.Mesh;
-  shine: THREE.Mesh;
-  runningDrips: Array<{ mesh: THREE.Mesh; anchorY: number; finalY: number; delay: number }>;
-  age: number;
-}
-
+/** Transient expanding ring shown at each impact. Geometry is shared. */
 interface ImpactRing {
   mesh: THREE.Mesh;
   age: number;
   duration: number;
+}
+
+/** Screen-space score popup emitted when the ball impacts the wall.
+ *  Coordinates are normalized (0..1) relative to the scene canvas; the listener
+ *  supplies the points/multiplier text from its own streak state. */
+export interface ScorePopup {
+  x: number;
+  y: number;
+  color: number;
+  bullseye: boolean;
 }
 
 @Injectable({ providedIn: 'root' })
@@ -44,13 +55,14 @@ export class ThreeJsService implements OnDestroy {
   private animationId?: number;
   private ball?: THREE.Mesh;
   private cube?: THREE.Mesh;
-  private splats: THREE.Group[] = [];
-  private paintDroplets: PaintDroplet[] = [];
-  private splatImpacts: SplatImpact[] = [];
+  private splats: SplatEntry[] = [];
   private impactRings: ImpactRing[] = [];
   private resizeObserver?: ResizeObserver;
   // Bound splat groups so long sessions cannot grow the scene without limit
   private readonly MAX_SPLATS = 24;
+  private splatGeometry?: THREE.PlaneGeometry;
+  private impactRingGeometry?: THREE.RingGeometry;
+  private pools?: ParticlePools;
   private target?: THREE.Group;
   private targetOuterRadius = 0;
   private targetInnerRadius = 0;
@@ -59,16 +71,62 @@ export class ThreeJsService implements OnDestroy {
   private targetRing?: THREE.Mesh;
   private targetRingOriginalColor?: THREE.Color;
   private targetHalo?: THREE.Mesh;
+  private bullseyeDot?: THREE.Mesh;
+  private floorGrid?: THREE.GridHelper;
+
+  // Post-processing
+  private composer?: EffectComposer;
+  private bloomPass?: UnrealBloomPass;
+  private bloomDisabled = false;
+
+  // Impact juice / FX state
+  private trauma = 0;
+  private shakeTime = 0;
+  private readonly cameraBase = new THREE.Vector3(0, 0, 3);
+  private timeScale = 1;
+  private hitStopHold = 0;
+  private hitStopRamp = 0;
+  private deformAxis = 2;
+  private deformAmount = 0;
+  private deformDecay = 0;
+  private streak = 0;
+  private readonly goldColor = new THREE.Color(0xffd24a);
+  private readonly ringBaseColor = new THREE.Color(0x33ff66);
+  private scratchColor = new THREE.Color();
+
+  // Ball trail
+  private trail?: THREE.Points;
+  private trailPosAttr?: THREE.BufferAttribute;
+  private trailColAttr?: THREE.BufferAttribute;
+  private readonly trailPos = new Float32Array(24 * 3);
+  private readonly trailCol = new Float32Array(24 * 3);
+  private trailHistory: { x: number; y: number; z: number }[] = [];
+  private readonly TRAIL_MAX = 24;
+
+  // Ambient dust motes
+  private dust?: THREE.Points;
+  private dustPosAttr?: THREE.BufferAttribute;
+  private readonly dustPos = new Float32Array(250 * 3);
+  private readonly dustVel = new Float32Array(250 * 3);
+  private readonly DUST_COUNT = 250;
+
+  // Game-over mood (fog/background tint)
+  private readonly moodColor = new THREE.Color(0x070a14);
+  private readonly gameOverColor = new THREE.Color(0x2a0a10);
+  private moodTarget = 0; // 0 = normal, 1 = game over
+  private moodCurrent = 0;
 
   // Hit flash state
   private hitFlashProgress = 0;
   private readonly hitFlashDuration = 0.5; // seconds (approx, frame-based)
   private hitLight?: THREE.PointLight;
   private hitLightLife = 0;
-  readonly targetHit$ = new Subject<void>();
+  readonly targetHit$ = new Subject<{ bullseye: boolean }>();
   readonly targetMiss$ = new Subject<void>();
   readonly ballGrabbed$ = new Subject<void>();
   readonly ballThrown$ = new Subject<void>();
+  readonly scorePopup$ = new Subject<ScorePopup>();
+  readonly streak$ = new Subject<number>();
   private currentBallColor = 0xff3366;
   private ballDissolving = false;
   private dissolveProgress = 0;
@@ -168,7 +226,71 @@ export class ThreeJsService implements OnDestroy {
     // Create the target on the back wall (after renderer & camera assigned)
     this.createTarget();
 
+    // Shared impact resources + particle pools
+    this.splatGeometry = createSplatGeometry();
+    this.impactRingGeometry = new THREE.RingGeometry(0.06, 0.105, 40);
+    this.pools = new ParticlePools(scene, { floorY: this.BOTTOM_WALL_Y, backWallZ: this.BACK_WALL_Z });
+    this.buildTrail();
+    this.buildDust();
+
+    // Post-processing: bloom -> vignette -> gamma (0.128 has no OutputPass)
+    this.setupPostProcessing(width, height);
+
     this.attachResizeObserver(canvas);
+  }
+
+  /** Build the bloom + vignette + gamma correction pipeline for the renderer. */
+  private setupPostProcessing(width: number, height: number): void {
+    if (!this.renderer || !this.scene || !this.camera) return;
+
+    const composer = new EffectComposer(this.renderer);
+    composer.addPass(new RenderPass(this.scene, this.camera));
+
+    // UnrealBloomPass halves its input resolution internally (bright pass + mip
+    // chain), so passing the full canvas size yields a half-res bloom that keeps
+    // the cost sane while MediaPipe shares the frame budget.
+    const bloom = new UnrealBloomPass(
+      new THREE.Vector2(Math.max(1, width), Math.max(1, height)),
+      0.9,
+      0.4,
+      0.85,
+    );
+    composer.addPass(bloom);
+    this.bloomPass = bloom;
+    this.bloomDisabled = false;
+
+    const vignette = new ShaderPass({
+      uniforms: {
+        tDiffuse: { value: null },
+        uDarkness: { value: 0.35 },
+      },
+      vertexShader: /* glsl */ `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform sampler2D tDiffuse;
+        uniform float uDarkness;
+        varying vec2 vUv;
+        void main() {
+          vec4 color = texture2D(tDiffuse, vUv);
+          vec2 p = (vUv - 0.5) * 2.0;
+          float d = length(p);
+          float vig = smoothstep(1.45, 0.35, d);
+          color.rgb *= mix(1.0 - uDarkness, 1.0, vig);
+          gl_FragColor = color;
+        }
+      `,
+    });
+    composer.addPass(vignette);
+
+    const gamma = new ShaderPass(GammaCorrectionShader);
+    composer.addPass(gamma);
+
+    this.composer = composer;
   }
 
   /** Keep renderer/camera in sync with the canvas layout size. */
@@ -220,6 +342,7 @@ export class ThreeJsService implements OnDestroy {
     gridMaterial.transparent = true;
     gridMaterial.opacity = 0.38;
     scene.add(floorGrid);
+    this.floorGrid = floorGrid;
   }
 
   /** Create a circular target on the back wall. Size ~1/4 of usable back-wall width. */
@@ -276,6 +399,14 @@ export class ThreeJsService implements OnDestroy {
     const disc = new THREE.Mesh(discGeom, discMat);
     disc.position.z = 0.002;
     group.add(disc);
+
+    // Center bullseye dot — the precise scoring point, gently pulsing.
+    const bullGeom = new THREE.CircleGeometry(Math.max(0.05, outerRadius * 0.13), 32);
+    const bullMat = new THREE.MeshBasicMaterial({ color: 0xd9ff50, transparent: true, opacity: 0.92, side: THREE.DoubleSide });
+    const bullseye = new THREE.Mesh(bullGeom, bullMat);
+    bullseye.position.z = 0.006;
+    group.add(bullseye);
+    this.bullseyeDot = bullseye;
 
     const ringMat = new THREE.MeshBasicMaterial({ color: 0x33ff66, transparent: true, opacity: 0.95, side: THREE.DoubleSide });
     const ring = new THREE.Mesh(ringGeom, ringMat);
@@ -336,7 +467,8 @@ export class ThreeJsService implements OnDestroy {
       roughness: 0.23,
       clearcoat: 0.72,
       clearcoatRoughness: 0.18,
-      emissive: new THREE.Color(this.currentBallColor).multiplyScalar(0.2),
+      emissive: new THREE.Color(this.currentBallColor),
+      emissiveIntensity: 0.55,
       transparent: true,
       opacity: 1,
     });
@@ -384,6 +516,7 @@ export class ThreeJsService implements OnDestroy {
     if (!this.ballGrabbed && isGrabbing && this.isHandNearBall(handX, handY)) {
       this.ballGrabbed = true;
       this.velocityTracker.positions = []; // Reset velocity tracking
+      this.clearTrail();
       this.ballGrabbed$.next();
       console.log('Ball grabbed!');
     }
@@ -398,6 +531,8 @@ export class ThreeJsService implements OnDestroy {
     if (this.ballGrabbed && !isGrabbing) {
       this.ballGrabbed = false;
       this.calculateAndApplyThrowVelocity();
+      // Stretch along the throw axis (mostly -Z toward the back wall).
+      if (this.ballPhysics.isFlying) this.triggerDeform(2, 0.35);
       this.ballThrown$.next();
       console.log('Ball released with throw!');
     }
@@ -478,21 +613,55 @@ export class ThreeJsService implements OnDestroy {
   /** Update ball physics - call this every frame */
   updatePhysics(): void {
     this.updateImpactEffects();
+    this.updateHitStop();
+    this.updateCameraShake();
+    this.updateTrail();
+    this.updateDust();
+    this.updateMood();
+
+    const now = performance.now();
+
     if (this.target) {
       this.target.rotation.z += 0.0025;
       if (this.targetHalo) {
         const haloMat = this.targetHalo.material as THREE.MeshBasicMaterial;
-        haloMat.opacity = 0.06 + ((Math.sin(performance.now() * 0.003) + 1) * 0.025);
+        haloMat.opacity = 0.06 + ((Math.sin(now * 0.003) + 1) * 0.025);
+      }
+      if (this.bullseyeDot) {
+        const pulse = 1 + Math.sin(now * 0.004) * 0.02;
+        this.bullseyeDot.scale.set(pulse, pulse, 1);
       }
     }
+
+    // Streak-driven target ring color: lerp toward gold at streak >= 3.
+    if (this.targetRing && this.targetRingOriginalColor) {
+      const streakFactor = this.streak >= 3 ? Math.min((this.streak - 2) / 4, 1) : 0;
+      this.ringBaseColor.copy(this.targetRingOriginalColor).lerp(this.goldColor, streakFactor);
+    }
+
+    // Floor-grid opacity pulse tied to the streak (0.38 -> ~0.6).
+    if (this.floorGrid) {
+      const gridMat = this.floorGrid.material as THREE.LineBasicMaterial;
+      const streakGlow = Math.min(this.streak, 5) * 0.04;
+      gridMat.opacity = Math.min(0.6, 0.38 + streakGlow + Math.sin(now * 0.002) * 0.02);
+    }
+
+    // Ball emissive pulse: stronger with streak, plus a pulse while grabbed.
+    if (this.ball && !this.ballDissolving) {
+      const mat = this.ball.material as THREE.MeshPhysicalMaterial;
+      const streakGlow = Math.min(this.streak, 5) * 0.12;
+      const grabPulse = this.ballGrabbed ? (Math.sin(now * 0.01) + 1) * 0.3 : 0;
+      mat.emissiveIntensity = 0.55 + streakGlow + grabPulse;
+    }
+
     // Handle dissolve animation
     if (this.ballDissolving && this.ball) {
       this.dissolveProgress += 0.05; // Speed of dissolve
-      
+
       const material = this.ball.material as THREE.MeshStandardMaterial;
       material.opacity = 1 - this.dissolveProgress;
       this.ball.scale.setScalar(1 - this.dissolveProgress * 0.5); // Shrink while dissolving
-      
+
       if (this.dissolveProgress >= 1) {
         // Dissolve complete - remove old ball and spawn new one
         this.spawnNewBall();
@@ -500,55 +669,60 @@ export class ThreeJsService implements OnDestroy {
       return;
     }
 
-      // Update hit flash animation (ring scale + light falloff) even when ball isn't flying
-      if (this.hitFlashProgress > 0) {
-        const t = this.hitFlashProgress / this.hitFlashDuration; // 1 -> start, 0 -> end
-        const ease = Math.pow(t, 0.4);
-        if (this.targetRing) {
-          const scale = 1 + 0.6 * ease;
-          this.targetRing.scale.set(scale, scale, 1);
-          const mat = this.targetRing.material as THREE.MeshBasicMaterial;
-          if (this.targetRingOriginalColor) {
-            const flashCol = this.targetRingOriginalColor.clone().lerp(new THREE.Color(0x66ff88), 0.9 * ease);
-            mat.color.copy(flashCol);
-          }
-        }
+    this.applyBallDeform();
 
-        if (this.hitLight) {
-          this.hitLight.intensity = 4 * ease;
-        }
-
-        this.hitFlashProgress -= 0.04;
-        if (this.hitFlashProgress <= 0) {
-          this.hitFlashProgress = 0;
-          if (this.targetRing) {
-            this.targetRing.scale.set(1, 1, 1);
-            const mat = this.targetRing.material as THREE.MeshBasicMaterial;
-            if (this.targetRingOriginalColor) mat.color.copy(this.targetRingOriginalColor);
-          }
-        }
+    // Update hit flash animation (ring scale + light falloff) even when ball isn't flying
+    if (this.hitFlashProgress > 0) {
+      const t = this.hitFlashProgress / this.hitFlashDuration; // 1 -> start, 0 -> end
+      const ease = Math.pow(t, 0.4);
+      if (this.targetRing) {
+        const scale = 1 + 0.6 * ease;
+        this.targetRing.scale.set(scale, scale, 1);
+        const mat = this.targetRing.material as THREE.MeshBasicMaterial;
+        const flashCol = this.ringBaseColor.clone().lerp(new THREE.Color(0x66ff88), 0.9 * ease);
+        mat.color.copy(flashCol);
       }
 
-      // Update point light fade
       if (this.hitLight) {
-        this.hitLightLife -= 0.04;
-        this.hitLightLife = Math.max(0, this.hitLightLife);
-        this.hitLight.intensity = this.hitLightLife * 3.5;
-        if (this.hitLightLife <= 0 && this.scene) {
-          this.scene.remove(this.hitLight);
-          this.hitLight = undefined;
-        }
+        this.hitLight.intensity = 4 * ease;
       }
 
-      if (!this.ball || !this.ballPhysics.isFlying) return;
+      this.hitFlashProgress -= 0.04;
+      if (this.hitFlashProgress <= 0) {
+        this.hitFlashProgress = 0;
+        if (this.targetRing) {
+          this.targetRing.scale.set(1, 1, 1);
+          const mat = this.targetRing.material as THREE.MeshBasicMaterial;
+          mat.color.copy(this.ringBaseColor);
+        }
+      }
+    } else if (this.targetRing) {
+      // Keep the ring at its streak-tinted base color when not flashing.
+      const mat = this.targetRing.material as THREE.MeshBasicMaterial;
+      mat.color.copy(this.ringBaseColor);
+    }
 
-    // Apply velocity to ball position
-    this.ball.position.x += this.ballPhysics.velocityX;
-    this.ball.position.y += this.ballPhysics.velocityY;
-    this.ball.position.z += this.ballPhysics.velocityZ;
+    // Update point light fade
+    if (this.hitLight) {
+      this.hitLightLife -= 0.04;
+      this.hitLightLife = Math.max(0, this.hitLightLife);
+      this.hitLight.intensity = this.hitLightLife * 3.5;
+      if (this.hitLightLife <= 0 && this.scene) {
+        this.scene.remove(this.hitLight);
+        this.hitLight = undefined;
+      }
+    }
+
+    if (!this.ball || !this.ballPhysics.isFlying) return;
+
+    const ts = this.timeScale;
+    // Apply velocity to ball position (scaled by the hit-stop timeScale)
+    this.ball.position.x += this.ballPhysics.velocityX * ts;
+    this.ball.position.y += this.ballPhysics.velocityY * ts;
+    this.ball.position.z += this.ballPhysics.velocityZ * ts;
 
     // Apply gravity (ball falls down over time)
-    this.ballPhysics.velocityY -= this.GRAVITY;
+    this.ballPhysics.velocityY -= this.GRAVITY * ts;
 
     // Apply damping (air resistance) - less on Z axis to ensure ball reaches back
     this.ballPhysics.velocityX *= this.DAMPING;
@@ -577,60 +751,67 @@ export class ThreeJsService implements OnDestroy {
 
     // Back wall collision (Z negative direction) - Create splat and dissolve ball
     if (pos.z - radius <= this.BACK_WALL_Z && !this.ballDissolving) {
-      // Check if impact hits target ring
+      // Check if impact hits target ring, and whether it is a bullseye.
       let hitTarget = false;
+      let bullseye = false;
       try {
         const dx = pos.x - this.targetCenterX;
         const dy = pos.y - this.targetCenterY;
         const dist = Math.sqrt(dx * dx + dy * dy);
         if (this.targetOuterRadius > 0) {
           // Consider a hit if impact is inside the outer radius (inside the circle).
-          // Add a small epsilon tolerance to account for mapping/precision differences.
           const eps = Math.max(0.05, this.targetOuterRadius * 0.05);
           hitTarget = dist <= this.targetOuterRadius + eps;
+          bullseye = hitTarget && dist <= this.targetOuterRadius * 0.3;
         }
       } catch (e) {
         hitTarget = false;
       }
 
-      // Create splat at impact position using ball's color
-      this.createSplat(pos.x, pos.y, this.currentBallColor);
+      const miss = !hitTarget;
+      this.createSplat(pos.x, pos.y, this.currentBallColor, miss, bullseye);
 
       if (hitTarget) {
-        // Notify listeners that the target was hit
-        console.log('Target hit at', pos.x.toFixed(2), pos.y.toFixed(2));
-        this.targetHit$.next();
+        console.log('Target hit at', pos.x.toFixed(2), pos.y.toFixed(2), bullseye ? '(BULLSEYE)' : '');
+        // Screen-space coords for the DOM score popup (listener fills in the text).
+        const screen = this.projectToScreen(pos.x, pos.y, this.BACK_WALL_Z);
+        this.targetHit$.next({ bullseye });
+        this.scorePopup$.next({ x: screen.x, y: screen.y, color: this.currentBallColor, bullseye });
 
-        // Trigger visual hit flash: scale the ring briefly and spawn a green point light
+        // Trauma: a bigger kick for a bullseye, plus hit-stop on the bullseye.
+        this.trauma = Math.min(1, this.trauma + (bullseye ? 0.45 : 0.2));
+        if (bullseye) this.triggerHitStop();
+
+        // Trigger visual hit flash: scale the ring briefly and spawn a point light
         this.hitFlashProgress = this.hitFlashDuration;
-        // create / reset hit light
         if (this.scene) {
           if (this.hitLight) {
             this.scene.remove(this.hitLight);
             this.hitLight.dispose && (this.hitLight.dispose as any)();
             this.hitLight = undefined;
           }
-          this.hitLight = new THREE.PointLight(0x66ff88, 3, 6, 2);
+          this.hitLight = new THREE.PointLight(bullseye ? 0xffd24a : 0x66ff88, 3, 6, 2);
           this.hitLight.position.set(pos.x, pos.y, this.BACK_WALL_Z + 0.5);
           this.scene.add(this.hitLight);
           this.hitLightLife = 1.0; // life scalar (will be ramped down in update)
         }
+      } else {
+        // Miss: small shake; the scorch decal was already spawned by createSplat.
+        this.trauma = Math.min(1, this.trauma + 0.12);
+        try { this.targetMiss$.next(); } catch (e) { /* ignore */ }
       }
-      
+
       pos.z = this.BACK_WALL_Z + radius;
       // Stop all velocity
       this.ballPhysics.velocityZ = 0;
       this.ballPhysics.velocityX = 0;
       this.ballPhysics.velocityY = 0;
       this.ballPhysics.isFlying = false;
-      
+
       // Start dissolve animation
       this.ballDissolving = true;
       this.dissolveProgress = 0;
-      // If not a hit on the target, count as a miss
-      if (!hitTarget) {
-        try { this.targetMiss$.next(); } catch (e) { /* ignore */ }
-      }
+      this.clearTrail();
       console.log('Hit back wall - dissolving!');
       return;
     }
@@ -639,26 +820,31 @@ export class ThreeJsService implements OnDestroy {
     if (pos.z + radius >= this.FRONT_WALL_Z) {
       pos.z = this.FRONT_WALL_Z - radius;
       this.ballPhysics.velocityZ = -this.ballPhysics.velocityZ * bounceFactor;
+      this.triggerDeform(2, -0.3);
     }
 
     // Side walls (X)
     if (pos.x - radius <= -this.SIDE_WALL_X) {
       pos.x = -this.SIDE_WALL_X + radius;
       this.ballPhysics.velocityX = -this.ballPhysics.velocityX * bounceFactor;
+      this.triggerDeform(0, -0.3);
     }
     if (pos.x + radius >= this.SIDE_WALL_X) {
       pos.x = this.SIDE_WALL_X - radius;
       this.ballPhysics.velocityX = -this.ballPhysics.velocityX * bounceFactor;
+      this.triggerDeform(0, -0.3);
     }
 
     // Top/Bottom walls (Y)
     if (pos.y - radius <= this.BOTTOM_WALL_Y) {
       pos.y = this.BOTTOM_WALL_Y + radius;
       this.ballPhysics.velocityY = -this.ballPhysics.velocityY * bounceFactor;
+      this.triggerDeform(1, -0.3);
     }
     if (pos.y + radius >= this.TOP_WALL_Y) {
       pos.y = this.TOP_WALL_Y - radius;
       this.ballPhysics.velocityY = -this.ballPhysics.velocityY * bounceFactor;
+      this.triggerDeform(1, -0.3);
     }
   }
 
@@ -689,6 +875,8 @@ export class ThreeJsService implements OnDestroy {
     this.ballGrabbed = false;
     this.ballDissolving = false;
     this.dissolveProgress = 0;
+    this.clearTrail();
+    this.deformDecay = 0;
 
     // Create new ball with different color
     this.createBall(this.scene);
@@ -705,156 +893,47 @@ export class ThreeJsService implements OnDestroy {
     this.ballNormalizedZ = (this.ball.position.z - 1.5) / 15;
   }
 
-  /** Create a paint splat on the back wall */
-  private createSplat(x: number, y: number, color: number): void {
-    if (!this.scene) return;
-    
-    // Create main splat circle with irregular shape
-    const splatGroup = new THREE.Group();
-    
-    // Main splat blob: an irregular silhouette looks much more like thrown paint than a circle.
-    const mainRadius = 0.4 + Math.random() * 0.3;
-    const splatShape = new THREE.Shape();
-    const pointCount = 14;
-    for (let i = 0; i < pointCount; i++) {
-      const angle = (i / pointCount) * Math.PI * 2;
-      const radius = mainRadius * (0.72 + Math.random() * 0.42);
-      const px = Math.cos(angle) * radius;
-      const py = Math.sin(angle) * radius;
-      if (i === 0) splatShape.moveTo(px, py);
-      else splatShape.lineTo(px, py);
-    }
-    splatShape.closePath();
-    const mainGeometry = new THREE.ShapeGeometry(splatShape, 24);
-    const mainMaterial = new THREE.MeshBasicMaterial({
-      color,
-      transparent: true,
-      opacity: 0.9,
-      side: THREE.DoubleSide,
-    });
-    const mainSplat = new THREE.Mesh(mainGeometry, mainMaterial);
-    splatGroup.add(mainSplat);
+  /** Create a paint splat on the back wall (one shader quad + impact particles). */
+  private createSplat(x: number, y: number, color: number, miss: boolean, bullseye: boolean): void {
+    if (!this.scene || !this.splatGeometry) return;
 
-    const shine = new THREE.Mesh(
-      new THREE.CircleGeometry(mainRadius * 0.17, 16),
-      new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.2, side: THREE.DoubleSide }),
-    );
-    shine.position.set(-mainRadius * 0.2, mainRadius * 0.26, 0.008);
-    splatGroup.add(shine);
+    const material = createSplatMaterial(color, Math.random() * 100, miss);
+    const mesh = new THREE.Mesh(this.splatGeometry, material);
+    mesh.position.set(x, y, this.BACK_WALL_Z + 0.012);
+    mesh.scale.setScalar(0.08);
+    mesh.renderOrder = 5;
+    this.scene.add(mesh);
 
-    // Add smaller drips/splatters around the main blob
-    const numDrips = 5 + Math.floor(Math.random() * 8);
-    for (let i = 0; i < numDrips; i++) {
-      const dripRadius = 0.05 + Math.random() * 0.15;
-      const dripGeometry = new THREE.CircleGeometry(dripRadius, 16);
-      const dripMaterial = new THREE.MeshBasicMaterial({
-        color,
-        transparent: true,
-        opacity: 0.8,
-        side: THREE.DoubleSide,
-      });
-      const drip = new THREE.Mesh(dripGeometry, dripMaterial);
-      
-      // Position drips around the main splat
-      const angle = Math.random() * Math.PI * 2;
-      const distance = mainRadius + Math.random() * 0.5;
-      drip.position.x = Math.cos(angle) * distance;
-      drip.position.y = Math.sin(angle) * distance;
-      drip.position.z = 0.001 * i; // Slight z offset to prevent z-fighting
-      
-      splatGroup.add(drip);
-    }
-
-    // Add some elongated drips (paint running down)
-    const runningDrips: Array<{ mesh: THREE.Mesh; anchorY: number; finalY: number; delay: number }> = [];
-    const numRunningDrips = 2 + Math.floor(Math.random() * 3);
-    for (let i = 0; i < numRunningDrips; i++) {
-      const dripWidth = 0.03 + Math.random() * 0.06;
-      const dripHeight = 0.2 + Math.random() * 0.4;
-      const dripGeometry = new THREE.PlaneGeometry(dripWidth, dripHeight);
-      const dripMaterial = new THREE.MeshBasicMaterial({
-        color,
-        transparent: true,
-        opacity: 0.7,
-        side: THREE.DoubleSide,
-      });
-      const drip = new THREE.Mesh(dripGeometry, dripMaterial);
-      
-      // Grow the long drips down from the splat after the impact bloom.
-      drip.position.x = (Math.random() - 0.5) * mainRadius;
-      const anchorY = -mainRadius + 0.02;
-      const finalY = -mainRadius - dripHeight / 2 - Math.random() * 0.2;
-      drip.position.y = anchorY;
-      drip.position.z = 0.002;
-      drip.scale.y = 0.05;
-      
-      splatGroup.add(drip);
-      runningDrips.push({ mesh: drip, anchorY, finalY, delay: 10 + i * 5 + Math.random() * 6 });
-    }
-
-    // Position the splat group on the back wall
-    splatGroup.position.set(x, y, this.BACK_WALL_Z + 0.01);
-    
-    // Add slight random rotation for variety
-    splatGroup.rotation.z = Math.random() * Math.PI * 2;
-    splatGroup.scale.setScalar(0.08);
-    
-    this.scene.add(splatGroup);
     // Evict oldest splats first so the scene stays within the memory cap
     while (this.splats.length >= this.MAX_SPLATS) {
       this.evictOldestSplat();
     }
-    this.splats.push(splatGroup); // Track groups for cleanup
-    this.splatImpacts.push({ group: splatGroup, mainSplat, shine, runningDrips, age: 0 });
-    this.createImpactBurst(x, y, color);
-    
-    console.log(`Created splat at (${x.toFixed(2)}, ${y.toFixed(2)}) with color ${color.toString(16)}`);
+    this.splats.push({ mesh, material, age: 0, settled: false, miss });
+
+    this.createImpactBurst(x, y, color, miss, bullseye);
   }
 
-  /** Run the brief, high-energy part of every paint impact. */
+  /** Advance splat growth/drip/dry animation, impact rings, and particle pools. */
   private updateImpactEffects(): void {
-    for (let i = this.splatImpacts.length - 1; i >= 0; i--) {
-      const impact = this.splatImpacts[i];
-      impact.age += 1;
-      const bloom = Math.min(impact.age / 11, 1);
+    const elapsed = performance.now() * 0.001;
+
+    for (const splat of this.splats) {
+      if (splat.settled) continue;
+      splat.age += 1;
+      const bloom = Math.min(splat.age / 11, 1);
       // Overshoot once, then settle: paint should feel elastic, not like a UI scale animation.
       const scale = bloom < 1
         ? 0.08 + 0.92 * (1 - Math.pow(1 - bloom, 3)) + Math.sin(bloom * Math.PI) * 0.14
         : 1;
-      const wobble = impact.age < 18 ? Math.sin(impact.age * 0.45) * 0.025 : 0;
-      impact.group.scale.set(scale * (1 + wobble), scale * (1 - wobble * 0.8), 1);
-
-      const mainMaterial = impact.mainSplat.material as THREE.MeshBasicMaterial;
-      mainMaterial.opacity = Math.min(0.92, 0.22 + bloom * 0.7);
-      const shineMaterial = impact.shine.material as THREE.MeshBasicMaterial;
-      shineMaterial.opacity = Math.max(0.08, 0.34 - impact.age * 0.008);
-
-      impact.runningDrips.forEach(({ mesh, anchorY, finalY, delay }) => {
-        const grow = Math.max(0, Math.min(1, (impact.age - delay) / 18));
-        const eased = 1 - Math.pow(1 - grow, 2);
-        mesh.scale.y = Math.max(0.05, eased);
-        mesh.position.y = anchorY + (finalY - anchorY) * eased;
-      });
-
-      if (impact.age > 52) this.splatImpacts.splice(i, 1);
-    }
-
-    for (let i = this.paintDroplets.length - 1; i >= 0; i--) {
-      const droplet = this.paintDroplets[i];
-      droplet.age += 1;
-      droplet.mesh.position.x += droplet.velocity.x;
-      droplet.mesh.position.y += droplet.velocity.y;
-      droplet.velocity.y -= 0.0045;
-      droplet.mesh.rotation.z += droplet.spin;
-      const life = droplet.age / droplet.duration;
-      droplet.mesh.scale.setScalar(1 + life * 0.75);
-      (droplet.mesh.material as THREE.MeshBasicMaterial).opacity = Math.max(0, 0.95 - life * 1.1);
-
-      if (life >= 1) {
-        this.scene?.remove(droplet.mesh);
-        droplet.mesh.geometry.dispose();
-        (droplet.mesh.material as THREE.Material).dispose();
-        this.paintDroplets.splice(i, 1);
+      const wobble = splat.age < 18 ? Math.sin(splat.age * 0.45) * 0.025 : 0;
+      splat.mesh.scale.set(scale * (1 + wobble), scale * (1 - wobble * 0.8), 1);
+      // uProgress spans the whole lifecycle so drips run and gloss fades after the pop.
+      splat.material.uniforms.uProgress.value = Math.min(splat.age / 32, 1);
+      splat.material.uniforms.uTime.value = elapsed;
+      if (splat.age >= 34) {
+        splat.settled = true;
+        splat.mesh.scale.set(1, 1, 1);
+        splat.material.uniforms.uProgress.value = 1;
       }
     }
 
@@ -867,93 +946,253 @@ export class ThreeJsService implements OnDestroy {
       (ring.mesh.material as THREE.MeshBasicMaterial).opacity = Math.max(0, 0.58 * (1 - life) * (1 - life));
       if (life >= 1) {
         this.scene?.remove(ring.mesh);
-        ring.mesh.geometry.dispose();
         (ring.mesh.material as THREE.Material).dispose();
         this.impactRings.splice(i, 1);
       }
     }
+
+    this.pools?.update();
   }
 
-  /** Create the transient droplets and expanding ring that sell the paint impact. */
-  private createImpactBurst(x: number, y: number, color: number): void {
-    if (!this.scene) return;
+  /** Spawn the transient ring + pooled droplets/mist (+ confetti on a bullseye). */
+  private createImpactBurst(x: number, y: number, color: number, miss: boolean, bullseye: boolean): void {
+    if (!this.scene || !this.impactRingGeometry) return;
 
+    const ringColor = miss ? 0x555a66 : color;
     const ring = new THREE.Mesh(
-      new THREE.RingGeometry(0.06, 0.105, 40),
-      new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.58, side: THREE.DoubleSide }),
+      this.impactRingGeometry,
+      new THREE.MeshBasicMaterial({ color: ringColor, transparent: true, opacity: 0.58, side: THREE.DoubleSide }),
     );
     ring.position.set(x, y, this.BACK_WALL_Z + 0.025);
     this.scene.add(ring);
     this.impactRings.push({ mesh: ring, age: 0, duration: 18 });
 
-    const dropletCount = 18 + Math.floor(Math.random() * 9);
-    for (let i = 0; i < dropletCount; i++) {
-      const angle = Math.random() * Math.PI * 2;
-      const speed = 0.025 + Math.random() * 0.075;
-      const radius = 0.018 + Math.random() * 0.052;
-      const droplet = new THREE.Mesh(
-        new THREE.CircleGeometry(radius, 10),
-        new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.95, side: THREE.DoubleSide }),
-      );
-      droplet.position.set(x + Math.cos(angle) * 0.08, y + Math.sin(angle) * 0.08, this.BACK_WALL_Z + 0.035 + i * 0.0005);
-      droplet.scale.setScalar(0.35 + Math.random() * 0.35);
-      this.scene.add(droplet);
-      this.paintDroplets.push({
-        mesh: droplet,
-        velocity: new THREE.Vector2(Math.cos(angle) * speed, Math.sin(angle) * speed + 0.012),
-        age: 0,
-        duration: 12 + Math.random() * 16,
-        spin: (Math.random() - 0.5) * 0.35,
-      });
+    // Paint sprays only on a real hit; a miss leaves a scorch, not flying paint.
+    if (!miss) {
+      this.pools?.spawnImpact(x, y, this.BACK_WALL_Z + 0.05, color, bullseye);
     }
   }
 
-  
+  /** Project a world position to normalized (0..1) screen coords for DOM popups. */
+  private projectToScreen(x: number, y: number, z: number): { x: number; y: number } {
+    if (!this.camera) return { x: 0.5, y: 0.5 };
+    const v = new THREE.Vector3(x, y, z);
+    v.project(this.camera);
+    return { x: v.x * 0.5 + 0.5, y: 1 - (v.y * 0.5 + 0.5) };
+  }
 
-  /** Remove the oldest tracked splat group and release its GPU resources. */
+  /** Sync the streak from the game component so visuals can react to it. */
+  setStreak(streak: number): void {
+    this.streak = Math.max(0, streak);
+    this.streak$.next(this.streak);
+  }
+
+  /** Bullseye hit-stop: brief slow-motion, then ramp back to full speed. */
+  private triggerHitStop(): void {
+    this.hitStopHold = 5; // ~90ms at 60fps
+    this.hitStopRamp = 12; // ~200ms ramp back to 1
+    this.timeScale = 0.12;
+  }
+
+  private updateHitStop(): void {
+    if (this.hitStopHold > 0) {
+      this.hitStopHold -= 1;
+      this.timeScale = 0.12;
+    } else if (this.hitStopRamp > 0) {
+      this.hitStopRamp -= 1;
+      const t = this.hitStopRamp / 12;
+      this.timeScale = 0.12 + 0.88 * (1 - t);
+    } else {
+      this.timeScale = 1;
+    }
+  }
+
+  /** Trigger a squash (negative) or stretch (positive) deformation on an axis. */
+  private triggerDeform(axis: number, amount: number): void {
+    this.deformAxis = axis;
+    this.deformAmount = amount;
+    this.deformDecay = 9; // ~150ms elastic ease-back
+  }
+
+  private applyBallDeform(): void {
+    if (!this.ball || this.ballDissolving) return; // dissolve owns the scale while it runs
+    if (this.deformDecay > 0) {
+      this.deformDecay -= 1;
+      const t = this.deformDecay / 9;
+      const d = this.deformAmount * t * t; // ease-out
+      if (this.deformAxis === 2) {
+        this.ball.scale.set(1 - d * 0.5, 1 - d * 0.5, 1 + d);
+      } else if (this.deformAxis === 0) {
+        this.ball.scale.set(1 + d, 1 - d * 0.5, 1 - d * 0.5);
+      } else {
+        this.ball.scale.set(1 - d * 0.5, 1 + d, 1 - d * 0.5);
+      }
+    } else {
+      this.ball.scale.set(1, 1, 1);
+    }
+  }
+
+  /** Trauma-based camera shake; the base position is restored every frame. */
+  private updateCameraShake(): void {
+    if (!this.camera) return;
+    this.shakeTime += 1;
+    if (this.trauma > 0.001) {
+      const t = this.shakeTime;
+      const amp = this.trauma * this.trauma * 0.5;
+      const nx = Math.sin(t * 0.55) * 0.6 + Math.sin(t * 0.93 + 1.7) * 0.4;
+      const ny = Math.sin(t * 0.71 + 2.3) * 0.6 + Math.sin(t * 1.13 + 0.5) * 0.4;
+      this.camera.position.x = this.cameraBase.x + amp * nx;
+      this.camera.position.y = this.cameraBase.y + amp * ny;
+      this.trauma = Math.max(0, this.trauma - 0.022);
+    } else {
+      this.camera.position.x = this.cameraBase.x;
+      this.camera.position.y = this.cameraBase.y;
+      this.trauma = 0;
+    }
+    this.camera.position.z = this.cameraBase.z;
+  }
+
+  /** Build the additive ball-trail ribbon. */
+  private buildTrail(): void {
+    if (!this.scene) return;
+    const geometry = new THREE.BufferGeometry();
+    this.trailPosAttr = new THREE.BufferAttribute(this.trailPos, 3);
+    this.trailColAttr = new THREE.BufferAttribute(this.trailCol, 3);
+    this.trailPosAttr.setUsage(THREE.DynamicDrawUsage);
+    this.trailColAttr.setUsage(THREE.DynamicDrawUsage);
+    geometry.setAttribute('position', this.trailPosAttr);
+    geometry.setAttribute('color', this.trailColAttr);
+    geometry.setDrawRange(0, 0);
+    const material = new THREE.PointsMaterial({
+      size: 0.09,
+      blending: THREE.AdditiveBlending,
+      vertexColors: true,
+      transparent: true,
+      depthWrite: false,
+      sizeAttenuation: true,
+    });
+    this.trail = new THREE.Points(geometry, material);
+    this.trail.frustumCulled = false;
+    this.scene.add(this.trail);
+  }
+
+  private updateTrail(): void {
+    if (!this.trail) return;
+    if (this.ball && this.ballPhysics.isFlying && !this.ballDissolving) {
+      this.trailHistory.push({ x: this.ball.position.x, y: this.ball.position.y, z: this.ball.position.z });
+      const maxLen = Math.min(this.TRAIL_MAX, 10 + this.streak * 3);
+      while (this.trailHistory.length > maxLen) this.trailHistory.shift();
+    }
+    const count = this.trailHistory.length;
+    const col = this.scratchColor.set(this.currentBallColor);
+    for (let i = 0; i < count; i++) {
+      const p = this.trailHistory[i];
+      this.trailPos[i * 3] = p.x;
+      this.trailPos[i * 3 + 1] = p.y;
+      this.trailPos[i * 3 + 2] = p.z;
+      const f = (i + 1) / count; // newest brightest, oldest dimmest
+      this.trailCol[i * 3] = col.r * f;
+      this.trailCol[i * 3 + 1] = col.g * f;
+      this.trailCol[i * 3 + 2] = col.b * f;
+    }
+    this.trail.geometry.setDrawRange(0, count);
+    if (this.trailPosAttr) this.trailPosAttr.needsUpdate = true;
+    if (this.trailColAttr) this.trailColAttr.needsUpdate = true;
+  }
+
+  private clearTrail(): void {
+    this.trailHistory = [];
+    if (this.trail) this.trail.geometry.setDrawRange(0, 0);
+  }
+
+  /** Build ambient dust motes drifting through the room. */
+  private buildDust(): void {
+    if (!this.scene) return;
+    for (let i = 0; i < this.DUST_COUNT; i++) {
+      this.dustPos[i * 3] = (Math.random() - 0.5) * 8;
+      this.dustPos[i * 3 + 1] = (Math.random() - 0.5) * 6;
+      this.dustPos[i * 3 + 2] = (Math.random() - 0.5) * 8;
+      this.dustVel[i * 3] = (Math.random() - 0.5) * 0.002;
+      this.dustVel[i * 3 + 1] = 0.001 + Math.random() * 0.002;
+      this.dustVel[i * 3 + 2] = (Math.random() - 0.5) * 0.002;
+    }
+    const geometry = new THREE.BufferGeometry();
+    this.dustPosAttr = new THREE.BufferAttribute(this.dustPos, 3);
+    this.dustPosAttr.setUsage(THREE.DynamicDrawUsage);
+    geometry.setAttribute('position', this.dustPosAttr);
+    const material = new THREE.PointsMaterial({
+      size: 0.03,
+      color: 0x88aacc,
+      blending: THREE.AdditiveBlending,
+      transparent: true,
+      opacity: 0.35,
+      depthWrite: false,
+      sizeAttenuation: true,
+    });
+    this.dust = new THREE.Points(geometry, material);
+    this.dust.frustumCulled = false;
+    this.scene.add(this.dust);
+  }
+
+  private updateDust(): void {
+    if (!this.dust) return;
+    for (let i = 0; i < this.DUST_COUNT; i++) {
+      const i3 = i * 3;
+      this.dustPos[i3] += this.dustVel[i3];
+      this.dustPos[i3 + 1] += this.dustVel[i3 + 1];
+      this.dustPos[i3 + 2] += this.dustVel[i3 + 2];
+      if (this.dustPos[i3] > 4) this.dustPos[i3] = -4;
+      else if (this.dustPos[i3] < -4) this.dustPos[i3] = 4;
+      if (this.dustPos[i3 + 1] > 3) this.dustPos[i3 + 1] = -3;
+      else if (this.dustPos[i3 + 1] < -3) this.dustPos[i3 + 1] = 3;
+      if (this.dustPos[i3 + 2] > 4) this.dustPos[i3 + 2] = -4;
+      else if (this.dustPos[i3 + 2] < -4) this.dustPos[i3 + 2] = 4;
+    }
+    if (this.dustPosAttr) this.dustPosAttr.needsUpdate = true;
+  }
+
+  /** Fade background/fog toward deep red on game over (and back on reset). */
+  setGameOverMood(active: boolean): void {
+    this.moodTarget = active ? 1 : 0;
+  }
+
+  private updateMood(): void {
+    if (!this.scene || this.moodCurrent === this.moodTarget) return;
+    const dir = this.moodTarget > this.moodCurrent ? 1 : -1;
+    this.moodCurrent = Math.max(0, Math.min(1, this.moodCurrent + dir * 0.03));
+    const c = this.moodColor.clone().lerp(this.gameOverColor, this.moodCurrent);
+    if (this.scene.background instanceof THREE.Color) this.scene.background.copy(c);
+    if (this.scene.fog) (this.scene.fog as THREE.FogExp2).color.copy(c);
+  }
+
+  /** Remove the oldest tracked splat and release its (non-shared) material. */
   private evictOldestSplat(): void {
     const oldest = this.splats.shift();
     if (!oldest) return;
-    this.disposeSplatGroup(oldest);
-    const impactIndex = this.splatImpacts.findIndex((impact) => impact.group === oldest);
-    if (impactIndex >= 0) this.splatImpacts.splice(impactIndex, 1);
+    this.disposeSplatEntry(oldest);
   }
 
-  /** Remove a splat group from the scene and dispose its geometries/materials. */
-  private disposeSplatGroup(group: THREE.Group): void {
-    if (group.parent) group.parent.remove(group);
-    group.traverse((child) => {
-      if (child instanceof THREE.Mesh) {
-        child.geometry.dispose();
-        if (child.material instanceof THREE.Material) {
-          child.material.dispose();
-        }
-      }
-    });
+  /** Remove a splat quad; the quad geometry is shared so only the material is disposed. */
+  private disposeSplatEntry(entry: SplatEntry): void {
+    if (entry.mesh.parent) entry.mesh.parent.remove(entry.mesh);
+    entry.material.dispose();
   }
 
-  /** Clear all splats from the scene */
+  /** Clear all splats, impact rings, and particle pools from the scene. */
   clearSplats(): void {
     if (!this.scene) return;
 
-    // Remove all splat groups and dispose their resources
-    for (const group of this.splats) {
-      this.disposeSplatGroup(group);
+    for (const entry of this.splats) {
+      this.disposeSplatEntry(entry);
     }
     this.splats = [];
-    for (const droplet of this.paintDroplets) {
-      this.scene.remove(droplet.mesh);
-      droplet.mesh.geometry.dispose();
-      (droplet.mesh.material as THREE.Material).dispose();
-    }
-    this.paintDroplets = [];
     for (const ring of this.impactRings) {
       this.scene.remove(ring.mesh);
-      ring.mesh.geometry.dispose();
       (ring.mesh.material as THREE.Material).dispose();
     }
     this.impactRings = [];
-    this.splatImpacts = [];
+    this.pools?.clear();
+    this.clearTrail();
     console.log('Cleared all splats');
   }
 
@@ -1020,7 +1259,15 @@ export class ThreeJsService implements OnDestroy {
     this.ballGrabbed = false;
     this.ballDissolving = false;
     this.dissolveProgress = 0;
-    
+
+    // Reset transient impact FX so a fresh ball starts clean
+    this.clearTrail();
+    this.trauma = 0;
+    this.timeScale = 1;
+    this.hitStopHold = 0;
+    this.hitStopRamp = 0;
+    this.deformDecay = 0;
+
     // Create new ball with different color
     this.createBall(this.scene);
     console.log('Ball reset to starting position');
@@ -1036,7 +1283,11 @@ export class ThreeJsService implements OnDestroy {
     this.updatePhysics();
 
     loop();
-    this.renderer.render(this.scene, this.camera);
+    if (this.composer) {
+      this.composer.render();
+    } else {
+      this.renderer.render(this.scene, this.camera);
+    }
   }
 
   add(object: THREE.Object3D): void {
@@ -1048,6 +1299,15 @@ export class ThreeJsService implements OnDestroy {
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(width, height, false);
+    this.composer?.setSize(width, height);
+  }
+
+  /** Disable bloom once per session when sustained FPS is too low (auto-degrade). */
+  disableBloom(): void {
+    if (this.bloomPass && !this.bloomDisabled) {
+      this.bloomPass.enabled = false;
+      this.bloomDisabled = true;
+    }
   }
 
   dispose(): void {
@@ -1059,8 +1319,50 @@ export class ThreeJsService implements OnDestroy {
     this.resizeObserver?.disconnect();
     this.resizeObserver = undefined;
 
-    // Clear splats before disposing scene
+    // Clear splats / particles / trail before disposing scene
     this.clearSplats();
+    this.pools?.dispose();
+    this.pools = undefined;
+
+    // Dispose post-processing pipeline. three@0.128's EffectComposer has no
+    // dispose() (added in a later release), so release its buffers manually.
+    if (this.composer) {
+      this.composer.renderTarget1.dispose();
+      this.composer.renderTarget2.dispose();
+      for (const pass of this.composer.passes) {
+        const disposable = pass as { dispose?: () => void };
+        if (typeof disposable.dispose === 'function') disposable.dispose();
+      }
+      const copyPass = this.composer.copyPass as { dispose?: () => void } | undefined;
+      if (copyPass && typeof copyPass.dispose === 'function') copyPass.dispose();
+      this.composer = undefined;
+    }
+    this.bloomPass = undefined;
+    this.bloomDisabled = false;
+
+    // Dispose trail + dust
+    if (this.trail) {
+      this.scene?.remove(this.trail);
+      this.trail.geometry.dispose();
+      (this.trail.material as THREE.Material).dispose();
+      this.trail = undefined;
+    }
+    this.trailPosAttr = undefined;
+    this.trailColAttr = undefined;
+    this.trailHistory = [];
+    if (this.dust) {
+      this.scene?.remove(this.dust);
+      this.dust.geometry.dispose();
+      (this.dust.material as THREE.Material).dispose();
+      this.dust = undefined;
+    }
+    this.dustPosAttr = undefined;
+
+    // Dispose shared splat / ring geometries
+    this.splatGeometry?.dispose();
+    this.splatGeometry = undefined;
+    this.impactRingGeometry?.dispose();
+    this.impactRingGeometry = undefined;
 
     // Remove target if present
     if (this.target && this.scene) {
@@ -1071,17 +1373,19 @@ export class ThreeJsService implements OnDestroy {
       });
       this.target = undefined;
     }
+    this.targetRing = undefined;
+    this.targetHalo = undefined;
+    this.bullseyeDot = undefined;
+    this.floorGrid = undefined;
 
-    // No particle bursts to clean up (particle effect removed)
-    
     this.renderer?.dispose();
     this.renderer = undefined;
     this.scene = undefined;
     this.camera = undefined;
     this.ball = undefined;
     this.cube = undefined;
-    
-    // Reset physics state
+
+    // Reset physics + FX state
     this.ballPhysics = {
       velocityX: 0,
       velocityY: 0,
@@ -1090,6 +1394,14 @@ export class ThreeJsService implements OnDestroy {
     };
     this.velocityTracker.positions = [];
     this.ballGrabbed = false;
+    this.trauma = 0;
+    this.timeScale = 1;
+    this.hitStopHold = 0;
+    this.hitStopRamp = 0;
+    this.deformDecay = 0;
+    this.streak = 0;
+    this.moodTarget = 0;
+    this.moodCurrent = 0;
   }
 
   ngOnDestroy(): void {

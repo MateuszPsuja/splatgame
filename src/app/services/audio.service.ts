@@ -1,6 +1,6 @@
 import { Injectable } from '@angular/core';
 
-type SoundName = 'grab' | 'throw' | 'hit' | 'miss' | 'gameOver';
+type SoundName = 'grab' | 'throw' | 'hit' | 'miss' | 'gameOver' | 'bullseye';
 
 /**
  * Small, dependency-free game sound engine. The audio context is created only
@@ -54,8 +54,14 @@ export class AudioService {
     this.play('throw');
   }
 
-  playHit(): void {
-    this.play('hit');
+  /** Hit thud; pitch rises with the current streak (capped) for combo feel. */
+  playHit(streak = 0): void {
+    this.play('hit', streak);
+  }
+
+  /** Bright ascending arpeggio for a bullseye. */
+  playBullseye(): void {
+    this.play('bullseye');
   }
 
   playMiss(): void {
@@ -75,7 +81,7 @@ export class AudioService {
     this.applyVolume();
   }
 
-  private play(name: SoundName): void {
+  private play(name: SoundName, streak = 0): void {
     if (!this.context || !this.masterGain || this.muted) return;
 
     const now = this.context.currentTime;
@@ -86,9 +92,18 @@ export class AudioService {
       case 'throw':
         this.tone(220, 0.14, 'triangle', 0.18, now, 1.8);
         break;
-      case 'hit':
-        this.tone(660, 0.08, 'square', 0.13, now, 1.35);
-        this.tone(880, 0.16, 'sine', 0.1, now + 0.035, 1.1);
+      case 'hit': {
+        // Pitch climbs with the streak so consecutive hits feel escalating.
+        const pitch = 1 + Math.min(streak, 8) * 0.06;
+        this.tone(660 * pitch, 0.08, 'square', 0.13, now, 1.35);
+        this.tone(880 * pitch, 0.16, 'sine', 0.1, now + 0.035, 1.1);
+        break;
+      }
+      case 'bullseye':
+        this.tone(660, 0.09, 'square', 0.12, now, 1.2);
+        this.tone(880, 0.09, 'square', 0.12, now + 0.06, 1.2);
+        this.tone(1320, 0.14, 'sine', 0.13, now + 0.12, 1.1);
+        this.tone(1760, 0.2, 'sine', 0.1, now + 0.18, 1.05);
         break;
       case 'miss':
         this.tone(220, 0.22, 'sawtooth', 0.12, now, 0.55);

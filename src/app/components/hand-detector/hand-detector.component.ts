@@ -4,9 +4,21 @@ import { Subject, takeUntil } from 'rxjs';
 import { CameraService } from '../../services/camera.service';
 import { MediapipeService } from '../../services/mediapipe.service';
 import { HandVisualizationService } from '../../services/hand-visualization.service';
-import { ThreeJsService } from '../../services/three-js.service';
+import { ScorePopup, ThreeJsService } from '../../services/three-js.service';
 import { AudioService } from '../../services/audio.service';
 import { FrameMetrics, HandDetectionResult } from '../../models/hand-detection.types';
+
+/** A transient "+N ×M" DOM popup anchored to an impact's screen position. */
+interface PopupItem {
+  id: number;
+  x: number; // percent of the scene width
+  y: number; // percent of the scene height
+  text: string;
+  combo: string;
+  color: string;
+  scale: number;
+  bullseye: boolean;
+}
 
 @Component({
   selector: 'app-hand-detector',
@@ -29,6 +41,22 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
   score = 0;
   // Start misses as a countdown from 5
   misses = 5;
+
+  // Combo / streak state (consecutive hits drive the score multiplier)
+  streak = 0;
+  multiplier = 1;
+  private lastHitPoints = 1;
+  private lastHitMultiplier = 1;
+
+  // Score popups + miss vignette flashes
+  readonly popups = signal<PopupItem[]>([]);
+  readonly missFlashes = signal<number[]>([]);
+  private popupId = 0;
+  private missFlashId = 0;
+
+  // Bloom auto-degrade guard
+  private bloomDegraded = false;
+  private lowFpsStart = 0;
 
   @Output() gameOver = new EventEmitter<number>();
   @Output() playGesture = new EventEmitter<void>();
@@ -73,23 +101,41 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
     });
     // The render loop runs outside the Angular zone, so UI-mutating events
     // must re-enter it explicitly to trigger change detection.
-    // Subscribe to target hit events to update score
-    this.threeJs.targetHit$.pipe(takeUntil(this.destroy$)).subscribe(() => {
+    // Target hit: build the streak, award multiplier points, play combo audio.
+    this.threeJs.targetHit$.pipe(takeUntil(this.destroy$)).subscribe((evt) => {
       this.zone.run(() => {
-        this.score += 1;
-        this.audio.playHit();
+        this.streak += 1;
+        this.multiplier = Math.min(this.streak, 5);
+        this.score += this.multiplier;
+        this.lastHitPoints = this.multiplier;
+        this.lastHitMultiplier = this.multiplier;
+        this.threeJs.setStreak(this.streak);
+        if (evt.bullseye) {
+          this.audio.playBullseye();
+        } else {
+          this.audio.playHit(this.streak);
+        }
       });
+    });
+    // Score popup: anchored DOM "+N ×M" at the impact's projected screen position.
+    this.threeJs.scorePopup$.pipe(takeUntil(this.destroy$)).subscribe((popup) => {
+      this.zone.run(() => this.spawnPopup(popup));
     });
     // Subscribe to target miss events to update miss counter (count down)
     this.threeJs.targetMiss$.pipe(takeUntil(this.destroy$)).subscribe(() => {
       this.zone.run(() => {
         if (!this.roundActive) return;
+        this.streak = 0;
+        this.multiplier = 1;
+        this.threeJs.setStreak(0);
         this.audio.playMiss();
+        this.triggerMissFlash();
         if (this.misses > 0) {
           this.misses -= 1;
         }
         // When misses reach zero, end the round and emit game-over with the score
         if (this.misses === 0) {
+          this.threeJs.setGameOverMood(true);
           this.endRound();
           this.gameOver.emit(this.score);
         }
@@ -140,6 +186,11 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
     this.playGestureProgress.emit(0);
     this.score = 0;
     this.misses = 5;
+    this.streak = 0;
+    this.multiplier = 1;
+    this.popups.set([]);
+    this.threeJs.setStreak(0);
+    this.threeJs.setGameOverMood(false);
     this.threeJs.clearSplats();
     this.threeJs.resetBall();
   }
@@ -150,6 +201,36 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
     this.startGestureBeganAt = null;
     this.playGestureProgress.emit(0);
     this.threeJs.resetBall();
+  }
+
+  /** Anchor a rising "+N ×M" popup at the impact's projected screen position. */
+  private spawnPopup(popup: ScorePopup): void {
+    const id = ++this.popupId;
+    const points = this.lastHitPoints;
+    const mult = this.lastHitMultiplier;
+    const item: PopupItem = {
+      id,
+      x: popup.x * 100,
+      y: popup.y * 100,
+      text: `+${points}`,
+      combo: mult >= 2 ? `×${mult}` : '',
+      color: `#${popup.color.toString(16).padStart(6, '0')}`,
+      scale: 1 + (mult - 1) * 0.15,
+      bullseye: popup.bullseye,
+    };
+    this.popups.update((arr) => [...arr, item]);
+    setTimeout(() => {
+      this.popups.update((arr) => arr.filter((p) => p.id !== id));
+    }, 950);
+  }
+
+  /** Trigger a red vignette flash overlay for a miss (re-triggers per miss). */
+  private triggerMissFlash(): void {
+    const id = ++this.missFlashId;
+    this.missFlashes.update((arr) => [...arr, id]);
+    setTimeout(() => {
+      this.missFlashes.update((arr) => arr.filter((f) => f !== id));
+    }, 520);
   }
 
   private async prepareTracking(): Promise<void> {
@@ -279,6 +360,7 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
       const avgLatency = this.latencySum / this.frameCount;
       const hands = results.length;
       const debugSamples = this.showDebugPanel ? results : undefined;
+      this.checkBloomDegrade(avgFps, now);
       this.zone.run(() => {
         this.metrics.set({ fps: Number(avgFps.toFixed(1)), latencyMs: Number(avgLatency.toFixed(1)), hands });
         if (debugSamples) this.detectionSamples.set(debugSamples);
@@ -292,6 +374,21 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
 
     requestAnimationFrame(this.tick);
   };
+
+  /** Auto-degrade: drop bloom once if FPS stays under 20 for ~3s. */
+  private checkBloomDegrade(avgFps: number, now: number): void {
+    if (this.bloomDegraded) return;
+    if (avgFps < 20) {
+      if (this.lowFpsStart === 0) {
+        this.lowFpsStart = now;
+      } else if (now - this.lowFpsStart >= 3000) {
+        this.threeJs.disableBloom();
+        this.bloomDegraded = true;
+      }
+    } else {
+      this.lowFpsStart = 0;
+    }
+  }
 
   private updateStartGesture(hand: HandDetectionResult | undefined, now: number): void {
     if (!this.previewingStartGesture) return;
