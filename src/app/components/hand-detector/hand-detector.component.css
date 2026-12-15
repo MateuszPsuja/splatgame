@@ -156,7 +156,7 @@
 }
 
 .game-ident { display: flex; flex-direction: column; min-width: max-content; }
-.game-ident__kicker, .score-label { color: #91a0c4; font-size: 9px; font-weight: 500; letter-spacing: 0.12em; text-transform: uppercase; }
+.score-label { color: #91a0c4; font-size: 9px; font-weight: 500; letter-spacing: 0.12em; text-transform: uppercase; }
 .game-ident strong { color: #f6f5ed; font-family: 'Bungee', Impact, sans-serif; font-size: 16px; letter-spacing: 0.025em; line-height: 1.12; text-shadow: 2px 2px #ff4e78; }
 .game-ident strong span { color: #55f7de; }
 
@@ -211,7 +211,6 @@
 
 @media (max-width: 600px) {
   .scene-header { align-items: flex-end; }
-  .game-ident__kicker { display: none; }
   .game-ident strong { font-size: 12px; }
   .score-inline { gap: 12px; }
   .score-value { font-size: 17px; }
@@ -231,6 +230,44 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+
+.status-row {
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.btn--block {
+  align-self: stretch;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.sound-icon {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  color: #55f7de;
+  filter: drop-shadow(0 0 5px rgba(85, 247, 222, 0.55));
+}
+
+.sound-icon__muted {
+  display: none;
+}
+
+.sound-icon.is-muted {
+  color: #ff4e78;
+  filter: drop-shadow(0 0 5px rgba(255, 78, 120, 0.55));
+}
+
+.sound-icon.is-muted .sound-icon__waves {
+  display: none;
+}
+
+.sound-icon.is-muted .sound-icon__muted {
+  display: inline;
 }
 
 /* Collapsed sidebar */
@@ -309,12 +346,6 @@
   display: flex;
   align-items: center;
   gap: 2px;
-}
-
-.btn-collapse {
-  padding: 6px 10px;
-  min-width: unset;
-  margin-left: auto;
 }
 
 /* Hidden class for sidebar content when collapsed */

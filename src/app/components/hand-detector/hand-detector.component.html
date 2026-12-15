@@ -3,7 +3,6 @@
   <div class="main-display panel">
     <div class="scene-header">
       <div class="game-ident">
-        <span class="game-ident__kicker">Gesture arcade</span>
         <strong>SPLAT<span>//</span>LAB</strong>
       </div>
       <div class="score-inline" aria-live="polite">
@@ -33,11 +32,8 @@
     <!-- Collapsed view -->
     <div class="sidebar-collapsed-content" *ngIf="sidebarCollapsed">
       <button class="btn-icon" (click)="toggleSidebar()" title="Expand">☰</button>
-      <button class="btn-icon" [class.btn-icon--accent]="running" (click)="start()" [disabled]="running" title="Start">▶</button>
-      <button class="btn-icon" (click)="stop()" [disabled]="!running" title="Stop">⏹</button>
-      <button class="btn-icon" (click)="resetBall()" [disabled]="!running" title="Reset Ball">🔄</button>
       <button class="btn-icon" (click)="toggleAudio()" [attr.aria-label]="audio.isMuted ? 'Unmute sound' : 'Mute sound'" [title]="audio.isMuted ? 'Unmute sound' : 'Mute sound'">
-        {{ audio.isMuted ? '🔇' : '🔊' }}
+        <ng-container *ngTemplateOutlet="soundIcon"></ng-container>
       </button>
       <div class="collapsed-metrics">
         <span title="FPS">{{ metrics().fps }}</span>
@@ -50,13 +46,11 @@
       <div class="panel flex-col">
         <div class="flex-col">
           <div class="status-row">
-            <button class="btn" [class.btn--accent]="running" (click)="start()" [disabled]="running" title="Start">▶</button>
-            <button class="btn" (click)="stop()" [disabled]="!running" title="Stop">⏹</button>
-            <button class="btn" (click)="resetBall()" [disabled]="!running" title="Reset Ball">🔄</button>
-            <button class="btn" (click)="toggleAudio()" [attr.aria-label]="audio.isMuted ? 'Unmute sound' : 'Mute sound'" [title]="audio.isMuted ? 'Unmute sound' : 'Mute sound'">
-              {{ audio.isMuted ? '🔇 Unmute' : '🔊 Sound' }}
+            <button class="btn" (click)="toggleSidebar()" title="Collapse">☰</button>
+            <button class="btn btn--block" (click)="toggleAudio()" [attr.aria-label]="audio.isMuted ? 'Unmute sound' : 'Mute sound'" [title]="audio.isMuted ? 'Unmute sound' : 'Mute sound'">
+              <ng-container *ngTemplateOutlet="soundIcon"></ng-container>
+              <span>{{ audio.isMuted ? 'Unmute' : 'Sound' }}</span>
             </button>
-            <button class="btn btn-collapse" (click)="toggleSidebar()" title="Collapse">✕</button>
           </div>
 
           <div class="metrics">
@@ -99,3 +93,11 @@
     </div>
   </div>
 </div>
+
+<ng-template #soundIcon>
+  <svg class="sound-icon" [class.is-muted]="audio.isMuted" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+    <path d="M11 5 6 9H2v6h4l5 4V5z" />
+    <path class="sound-icon__waves" d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9.5 9.5 0 0 1 0 13" />
+    <path class="sound-icon__muted" d="M16 9l6 6M22 9l-6 6" />
+  </svg>
+</ng-template>
