@@ -2,6 +2,8 @@ import { Component, ViewChild } from '@angular/core';
 import { HandDetectorComponent } from './components/hand-detector/hand-detector.component';
 import { StartPopupComponent } from './components/start-popup/start-popup.component';
 import { AudioService } from './services/audio.service';
+import { ScoreService } from './services/score.service';
+import { ScoreEntry } from './models/score.types';
 
 @Component({
   selector: 'app-root',
@@ -18,7 +20,14 @@ import { AudioService } from './services/audio.service';
       [gestureReady]="gestureReady"
       [gestureProgress]="gestureProgress"
       [error]="popupError"
+      [showNameForm]="showNameForm"
+      [playerName]="playerName"
+      [showNewPlayer]="showNewPlayer"
+      [leaderboard]="leaderboard"
+      [highlight]="highlight"
       (start)="onStart()"
+      (nameChange)="onNameChange($event)"
+      (newPlayer)="onNewPlayer()"
     ></app-start-popup>
 
     <app-hand-detector
@@ -33,7 +42,13 @@ import { AudioService } from './services/audio.service';
 export class AppComponent {
   @ViewChild('detector') detector!: HandDetectorComponent;
 
-  constructor(private readonly audio: AudioService) {}
+  constructor(
+    private readonly audio: AudioService,
+    private readonly scores: ScoreService,
+  ) {
+    this.playerName = scores.getPlayerName();
+    this.leaderboard = scores.top();
+  }
 
   showPopup = true;
   popupTitle = 'Ready to Play?';
@@ -44,9 +59,24 @@ export class AppComponent {
   gestureReady = false;
   gestureProgress = 0;
   popupError?: string;
+  showNameForm = true;
+  playerName = '';
+  showNewPlayer = false;
+  leaderboard: ScoreEntry[] = [];
+  highlight: ScoreEntry | null = null;
 
   async onStart(): Promise<void> {
     this.popupError = undefined;
+    if (this.showNameForm) {
+      const trimmed = this.playerName.trim();
+      if (!trimmed) {
+        this.popupError = 'Enter a player name to start.';
+        return;
+      }
+      this.scores.setPlayerName(trimmed);
+      this.playerName = trimmed;
+      this.showNameForm = false;
+    }
     if (this.gestureReady || this.detector?.running) {
       this.beginRound();
       return;
@@ -60,10 +90,15 @@ export class AppComponent {
       this.popupButtonText = 'Start now';
     } catch (error) {
       this.gestureReady = false;
+      this.showNameForm = true;
       this.popupError =
         this.detector?.describeStartError(error) ??
         'Camera access was denied or unavailable. Check browser permissions and try again.';
     }
+  }
+
+  onNameChange(value: string): void {
+    this.playerName = value;
   }
 
   onHandStartError(message: string): void {
@@ -86,6 +121,8 @@ export class AppComponent {
     this.showPopup = false;
     this.gestureReady = false;
     this.gestureProgress = 0;
+    this.showNewPlayer = false;
+    this.highlight = null;
     this.detector?.startRound();
   }
 
@@ -97,6 +134,25 @@ export class AppComponent {
     this.popupShowScore = true;
     this.popupScore = finalScore;
     this.popupButtonText = 'Play Game';
+    this.gestureReady = false;
+    this.gestureProgress = 0;
+    this.showNameForm = false;
+    this.highlight = this.scores.addScore(this.playerName || 'Player', finalScore);
+    this.leaderboard = this.scores.top();
+    this.showNewPlayer = true;
+    this.showPopup = true;
+  }
+
+  onNewPlayer(): void {
+    this.popupTitle = 'Ready to Play?';
+    this.popupSubtitle = 'Enable the camera once, then start every round with your hand.';
+    this.popupShowScore = false;
+    this.popupButtonText = this.detector?.running ? 'Start' : 'Enable camera';
+    this.popupError = undefined;
+    this.showNameForm = true;
+    this.playerName = '';
+    this.highlight = null;
+    this.showNewPlayer = false;
     this.gestureReady = false;
     this.gestureProgress = 0;
     this.showPopup = true;

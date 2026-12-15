@@ -6,6 +6,19 @@
     <p class="lead" *ngIf="subtitle">{{ subtitle }}</p>
     <p class="popup-error" *ngIf="error" role="alert">{{ error }}</p>
     <p class="final-score" *ngIf="showScore"><span>Final score</span><strong>{{ score }}</strong></p>
+    <form class="name-form" *ngIf="showNameForm && !showScore && !gestureReady" (submit)="$event.preventDefault(); onStart()">
+      <label class="name-field">
+        <span>Player name</span>
+        <input
+          type="text"
+          [value]="playerName"
+          (input)="onNameInput($event)"
+          maxlength="16"
+          autocomplete="off"
+          placeholder="Your name"
+        />
+      </label>
+    </form>
     <div class="gesture-target" *ngIf="gestureReady && !showScore" [style.--progress]="gestureProgress + '%'" aria-live="polite">
       <div class="gesture-target__ring"><span>✋</span></div>
       <span>HOLD OPEN PALM HERE</span>
@@ -16,7 +29,19 @@
       <div><b>02</b><span>Fist near<br>the paint</span></div>
       <div><b>03</b><span>Release<br>to splat</span></div>
     </div>
+    <div class="leaderboard" *ngIf="leaderboard.length > 0">
+      <h3>Top Scores</h3>
+      <ol>
+        <li *ngFor="let entry of leaderboard; let rank = index" [class.highlight]="entry === highlight">
+          <span class="rank">{{ rank + 1 }}</span>
+          <span class="name">{{ entry.name }}</span>
+          <span class="score">{{ entry.score }}</span>
+        </li>
+      </ol>
+    </div>
+    <p class="leaderboard-empty" *ngIf="leaderboard.length === 0 && !showScore">No scores yet — be the first</p>
     <div class="actions">
+      <button class="btn-secondary" type="button" *ngIf="showNewPlayer" (click)="newPlayer.emit()"><span>New Player</span></button>
       <button class="btn-start" (click)="onStart()"><span>{{ buttonText }}</span><b>↗</b></button>
     </div>
     <p class="permission-note" *ngIf="!showScore">Camera required · Right hand recommended</p>

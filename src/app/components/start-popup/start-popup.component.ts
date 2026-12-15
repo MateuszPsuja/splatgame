@@ -1,5 +1,6 @@
 import { CommonModule } from '@angular/common';
 import { Component, EventEmitter, Input, Output } from '@angular/core';
+import { ScoreEntry } from '../../models/score.types';
 
 @Component({
   selector: 'app-start-popup',
@@ -19,10 +20,21 @@ export class StartPopupComponent {
   @Input() gestureReady = false;
   @Input() gestureProgress = 0;
   @Input() error?: string;
+  @Input() showNameForm = false;
+  @Input() playerName = '';
+  @Input() showNewPlayer = false;
+  @Input() leaderboard: ScoreEntry[] = [];
+  @Input() highlight: ScoreEntry | null = null;
 
   @Output() start = new EventEmitter<void>();
+  @Output() nameChange = new EventEmitter<string>();
+  @Output() newPlayer = new EventEmitter<void>();
 
   onStart() {
     this.start.emit();
+  }
+
+  onNameInput(event: Event) {
+    this.nameChange.emit((event.target as HTMLInputElement).value);
   }
 }
