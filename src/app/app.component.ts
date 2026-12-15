@@ -15,10 +15,19 @@ import { AudioService } from './services/audio.service';
       [showScore]="popupShowScore"
       [score]="popupScore"
       [buttonText]="popupButtonText"
+      [gestureReady]="gestureReady"
+      [gestureProgress]="gestureProgress"
+      [error]="popupError"
       (start)="onStart()"
     ></app-start-popup>
 
-    <app-hand-detector #detector (gameOver)="onGameOver($event)"></app-hand-detector>
+    <app-hand-detector
+      #detector
+      (gameOver)="onGameOver($event)"
+      (playGesture)="onHandPlay()"
+      (playGestureProgress)="onGestureProgress($event)"
+      (startError)="onHandStartError($event)"
+    ></app-hand-detector>
   `,
 })
 export class AppComponent {
@@ -28,28 +37,68 @@ export class AppComponent {
 
   showPopup = true;
   popupTitle = 'Ready to Play?';
-  popupSubtitle: string | undefined = 'Hold an open palm to the camera and keep it centered.';
+  popupSubtitle: string | undefined = 'Enable the camera once, then start every round with your hand.';
   popupShowScore = false;
   popupScore = 0;
-  popupButtonText = 'Play';
+  popupButtonText = 'Enable camera';
+  gestureReady = false;
+  gestureProgress = 0;
+  popupError?: string;
 
   async onStart(): Promise<void> {
-    // Hide popup, reset detector state and start the game
+    this.popupError = undefined;
+    if (this.gestureReady) {
+      this.beginRound();
+      return;
+    }
+
+    try {
+      await this.detector?.armGestureStart();
+      this.gestureReady = true;
+      this.popupTitle = 'Aim to Start';
+      this.popupSubtitle = 'Hold an open palm over the cyan target until the ring fills.';
+      this.popupButtonText = 'Start now';
+    } catch (error) {
+      this.gestureReady = false;
+      this.popupError =
+        this.detector?.describeStartError(error) ??
+        'Camera access was denied or unavailable. Check browser permissions and try again.';
+    }
+  }
+
+  onHandStartError(message: string): void {
+    if (this.showPopup) {
+      this.popupError = message;
+    } else {
+      console.error(message);
+    }
+  }
+
+  onHandPlay(): void {
+    if (this.gestureReady) this.beginRound();
+  }
+
+  onGestureProgress(progress: number): void {
+    this.gestureProgress = progress;
+  }
+
+  private beginRound(): void {
     this.showPopup = false;
-    // Reset detector state (score/misses) before starting
-    this.detector?.resetGame();
-    // Give template a tick before calling start
-    await Promise.resolve();
-    this.detector?.start();
+    this.gestureReady = false;
+    this.gestureProgress = 0;
+    this.detector?.startRound();
   }
 
   onGameOver(finalScore: number): void {
     this.audio.playGameOver();
+    this.popupError = undefined;
     this.popupTitle = 'Game Over';
     this.popupSubtitle = undefined;
     this.popupShowScore = true;
     this.popupScore = finalScore;
-    this.popupButtonText = 'Play Again';
+    this.popupButtonText = 'Enable camera';
+    this.gestureReady = false;
+    this.gestureProgress = 0;
     this.showPopup = true;
   }
 }

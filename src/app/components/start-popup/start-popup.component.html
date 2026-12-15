@@ -4,7 +4,13 @@
     <div class="paint-sun" aria-hidden="true"></div>
     <h2>{{ title }}</h2>
     <p class="lead" *ngIf="subtitle">{{ subtitle }}</p>
+    <p class="popup-error" *ngIf="error" role="alert">{{ error }}</p>
     <p class="final-score" *ngIf="showScore"><span>Final score</span><strong>{{ score }}</strong></p>
+    <div class="gesture-target" *ngIf="gestureReady && !showScore" [style.--progress]="gestureProgress + '%'" aria-live="polite">
+      <div class="gesture-target__ring"><span>✋</span></div>
+      <span>HOLD OPEN PALM HERE</span>
+      <small>{{ gestureProgress }}% armed</small>
+    </div>
     <div class="how-to" *ngIf="!showScore" aria-label="How to play">
       <div><b>01</b><span>Open palm<br>to track</span></div>
       <div><b>02</b><span>Fist near<br>the paint</span></div>

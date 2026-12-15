@@ -16,6 +16,9 @@ export class StartPopupComponent {
   @Input() showScore = false;
   @Input() score = 0;
   @Input() buttonText = 'Play';
+  @Input() gestureReady = false;
+  @Input() gestureProgress = 0;
+  @Input() error?: string;
 
   @Output() start = new EventEmitter<void>();
 

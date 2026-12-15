@@ -44,10 +44,13 @@ export class ThreeJsService implements OnDestroy {
   private animationId?: number;
   private ball?: THREE.Mesh;
   private cube?: THREE.Mesh;
-  private splats: THREE.Mesh[] = [];
+  private splats: THREE.Group[] = [];
   private paintDroplets: PaintDroplet[] = [];
   private splatImpacts: SplatImpact[] = [];
   private impactRings: ImpactRing[] = [];
+  private resizeObserver?: ResizeObserver;
+  // Bound splat groups so long sessions cannot grow the scene without limit
+  private readonly MAX_SPLATS = 24;
   private target?: THREE.Group;
   private targetOuterRadius = 0;
   private targetInnerRadius = 0;
@@ -164,6 +167,22 @@ export class ThreeJsService implements OnDestroy {
 
     // Create the target on the back wall (after renderer & camera assigned)
     this.createTarget();
+
+    this.attachResizeObserver(canvas);
+  }
+
+  /** Keep renderer/camera in sync with the canvas layout size. */
+  private attachResizeObserver(canvas: HTMLCanvasElement): void {
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = new ResizeObserver((entries) => {
+      const entry = entries[entries.length - 1];
+      const width = Math.round(entry?.contentRect.width ?? canvas.clientWidth);
+      const height = Math.round(entry?.contentRect.height ?? canvas.clientHeight);
+      // Skip unsized layouts (0x0); the next observation fires once they settle
+      if (width === 0 || height === 0) return;
+      this.resize(width, height);
+    });
+    this.resizeObserver.observe(canvas);
   }
 
   private createRoom(scene: THREE.Scene): void {
@@ -781,7 +800,11 @@ export class ThreeJsService implements OnDestroy {
     splatGroup.scale.setScalar(0.08);
     
     this.scene.add(splatGroup);
-    this.splats.push(mainSplat); // Track for cleanup
+    // Evict oldest splats first so the scene stays within the memory cap
+    while (this.splats.length >= this.MAX_SPLATS) {
+      this.evictOldestSplat();
+    }
+    this.splats.push(splatGroup); // Track groups for cleanup
     this.splatImpacts.push({ group: splatGroup, mainSplat, shine, runningDrips, age: 0 });
     this.createImpactBurst(x, y, color);
     
@@ -887,23 +910,35 @@ export class ThreeJsService implements OnDestroy {
 
   
 
+  /** Remove the oldest tracked splat group and release its GPU resources. */
+  private evictOldestSplat(): void {
+    const oldest = this.splats.shift();
+    if (!oldest) return;
+    this.disposeSplatGroup(oldest);
+    const impactIndex = this.splatImpacts.findIndex((impact) => impact.group === oldest);
+    if (impactIndex >= 0) this.splatImpacts.splice(impactIndex, 1);
+  }
+
+  /** Remove a splat group from the scene and dispose its geometries/materials. */
+  private disposeSplatGroup(group: THREE.Group): void {
+    if (group.parent) group.parent.remove(group);
+    group.traverse((child) => {
+      if (child instanceof THREE.Mesh) {
+        child.geometry.dispose();
+        if (child.material instanceof THREE.Material) {
+          child.material.dispose();
+        }
+      }
+    });
+  }
+
   /** Clear all splats from the scene */
   clearSplats(): void {
     if (!this.scene) return;
-    
-    // Remove all splat groups (parent of tracked splats)
-    for (const splat of this.splats) {
-      if (splat.parent) {
-        this.scene.remove(splat.parent);
-        splat.parent.traverse((child) => {
-          if (child instanceof THREE.Mesh) {
-            child.geometry.dispose();
-            if (child.material instanceof THREE.Material) {
-              child.material.dispose();
-            }
-          }
-        });
-      }
+
+    // Remove all splat groups and dispose their resources
+    for (const group of this.splats) {
+      this.disposeSplatGroup(group);
     }
     this.splats = [];
     for (const droplet of this.paintDroplets) {
@@ -1020,7 +1055,10 @@ export class ThreeJsService implements OnDestroy {
       cancelAnimationFrame(this.animationId);
       this.animationId = undefined;
     }
-    
+
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = undefined;
+
     // Clear splats before disposing scene
     this.clearSplats();
 

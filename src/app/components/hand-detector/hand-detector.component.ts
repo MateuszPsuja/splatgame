@@ -1,5 +1,5 @@
 import { CommonModule } from '@angular/common';
-import { AfterViewInit, Component, ElementRef, EventEmitter, OnDestroy, Output, ViewChild, signal } from '@angular/core';
+import { AfterViewInit, Component, ElementRef, EventEmitter, NgZone, OnDestroy, Output, ViewChild, signal } from '@angular/core';
 import { Subject, takeUntil } from 'rxjs';
 import { CameraService } from '../../services/camera.service';
 import { MediapipeService } from '../../services/mediapipe.service';
@@ -31,11 +31,24 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
   misses = 5;
 
   @Output() gameOver = new EventEmitter<number>();
+  @Output() playGesture = new EventEmitter<void>();
+  @Output() playGestureProgress = new EventEmitter<number>();
+  @Output() startError = new EventEmitter<string>();
 
   running = false;
   sidebarCollapsed = true; // start minimized
   showDebugPanel = false; // hide camera/debug column by default
   showRightColumn = true; // keep right column rendered but collapsed
+  private previewingStartGesture = false;
+  private startGestureBeganAt: number | null = null;
+  private lastStartGestureProgress = -1;
+  private readonly START_GESTURE_HOLD_MS = 850;
+  private lastCameraError?: string;
+  private lastMediapipeError?: string;
+  private frameCount = 0;
+  private latencySum = 0;
+  private metricsWindowStart = 0;
+  private readonly METRICS_INTERVAL_MS = 500;
 
   toggleSidebar(): void {
     this.sidebarCollapsed = !this.sidebarCollapsed;
@@ -49,28 +62,39 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
     private readonly visualizer: HandVisualizationService,
     private readonly threeJs: ThreeJsService,
     readonly audio: AudioService,
+    private readonly zone: NgZone,
   ) {
-    this.camera.state$.pipe(takeUntil(this.destroy$)).subscribe();
-    this.mediapipe.state$.pipe(takeUntil(this.destroy$)).subscribe();
+    this.camera.state$.pipe(takeUntil(this.destroy$)).subscribe((state) => {
+      if (state.error) this.lastCameraError = state.error;
+    });
+    this.mediapipe.state$.pipe(takeUntil(this.destroy$)).subscribe((state) => {
+      if (state.error) this.lastMediapipeError = state.error;
+    });
+    // The render loop runs outside the Angular zone, so UI-mutating events
+    // must re-enter it explicitly to trigger change detection.
     // Subscribe to target hit events to update score
     this.threeJs.targetHit$.pipe(takeUntil(this.destroy$)).subscribe(() => {
-      this.score += 1;
-      this.audio.playHit();
+      this.zone.run(() => {
+        this.score += 1;
+        this.audio.playHit();
+      });
     });
     // Subscribe to target miss events to update miss counter (count down)
     this.threeJs.targetMiss$.pipe(takeUntil(this.destroy$)).subscribe(() => {
-      this.audio.playMiss();
-      if (this.misses > 0) {
-        this.misses -= 1;
-      }
-      // When misses reach zero, stop the game and emit game-over with the score
-      if (this.misses === 0) {
-        this.stop();
-        this.gameOver.emit(this.score);
-      }
+      this.zone.run(() => {
+        this.audio.playMiss();
+        if (this.misses > 0) {
+          this.misses -= 1;
+        }
+        // When misses reach zero, stop the game and emit game-over with the score
+        if (this.misses === 0) {
+          this.stop();
+          this.gameOver.emit(this.score);
+        }
+      });
     });
-    this.threeJs.ballGrabbed$.pipe(takeUntil(this.destroy$)).subscribe(() => this.audio.playGrab());
-    this.threeJs.ballThrown$.pipe(takeUntil(this.destroy$)).subscribe(() => this.audio.playThrow());
+    this.threeJs.ballGrabbed$.pipe(takeUntil(this.destroy$)).subscribe(() => this.zone.run(() => this.audio.playGrab()));
+    this.threeJs.ballThrown$.pipe(takeUntil(this.destroy$)).subscribe(() => this.zone.run(() => this.audio.playThrow()));
   }
 
   ngAfterViewInit(): void {
@@ -78,7 +102,48 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
   }
 
   async start(): Promise<void> {
-    if (this.running) return;
+    try {
+      if (!this.running) await this.prepareTracking();
+      this.startRound();
+    } catch (error) {
+      this.startError.emit(this.describeStartError(error));
+    }
+  }
+
+  /** Derive a user-friendly message from a failed tracking start-up. */
+  describeStartError(error: unknown): string {
+    const friendly = 'Camera access was denied or unavailable. Check browser permissions and try again.';
+    if (error instanceof DOMException && error.name === 'NotAllowedError') return friendly;
+    const serviceMessage = this.lastMediapipeError ?? this.lastCameraError;
+    if (serviceMessage) return serviceMessage;
+    if (error instanceof Error && error.message) return error.message;
+    return friendly;
+  }
+
+  /** Enables camera tracking behind the intro card; a held open palm starts the round. */
+  async armGestureStart(): Promise<void> {
+    this.previewingStartGesture = true;
+    this.startGestureBeganAt = null;
+    this.lastStartGestureProgress = -1;
+    this.playGestureProgress.emit(0);
+    if (!this.running) await this.prepareTracking();
+  }
+
+  /** Switch an already-running camera preview into the playable round. */
+  startRound(): void {
+    if (!this.running) return;
+    this.previewingStartGesture = false;
+    this.startGestureBeganAt = null;
+    this.playGestureProgress.emit(0);
+    this.score = 0;
+    this.misses = 5;
+    this.threeJs.clearSplats();
+    this.threeJs.resetBall();
+  }
+
+  private async prepareTracking(): Promise<void> {
+    this.lastCameraError = undefined;
+    this.lastMediapipeError = undefined;
     await this.audio.initialize();
     const video = this.videoRef.nativeElement;
     const overlayCanvas = this.overlayRef.nativeElement;
@@ -98,11 +163,16 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
 
     this.running = true;
     this.lastFrameTime = performance.now();
-    this.tick();
+    this.frameCount = 0;
+    this.latencySum = 0;
+    this.metricsWindowStart = this.lastFrameTime;
+    this.zone.runOutsideAngular(() => this.tick());
   }
 
   stop(showPreview = true): void {
     this.running = false;
+    this.previewingStartGesture = false;
+    this.startGestureBeganAt = null;
     this.camera.stop();
     this.visualizer.clear();
     this.handVisualizer?.clear();
@@ -141,8 +211,6 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
     if (!this.running) return;
 
     const now = performance.now();
-    const delta = now - this.lastFrameTime;
-    const fps = delta > 0 ? 1000 / delta : 0;
 
     const video = this.videoRef.nativeElement;
     // Get mirrored frame for detection so coordinates match visual display
@@ -158,7 +226,8 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
 
     // Prefer RIGHT hand for interaction, but fall back to the first detected hand (supports left-hand users)
     const primaryHand = results.find(h => h.handedness === 'RIGHT') ?? results[0];
-    if (primaryHand) {
+    this.updateStartGesture(primaryHand, now);
+    if (primaryHand && !this.previewingStartGesture) {
       // Calculate bounding box center of all hand landmarks
       let minX = Infinity, maxX = -Infinity;
       let minY = Infinity, maxY = -Infinity;
@@ -189,12 +258,66 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
     this.threeJs.render(() => {});
 
     const latencyMs = performance.now() - now;
-    this.metrics.set({ fps: Number(fps.toFixed(1)), latencyMs: Number(latencyMs.toFixed(1)), hands: results.length });
-    this.detectionSamples.set(results);
+    this.frameCount += 1;
+    this.latencySum += latencyMs;
+
+    // Throttle signal updates so change detection runs ~2x/s instead of every frame
+    const elapsed = now - this.metricsWindowStart;
+    if (elapsed >= this.METRICS_INTERVAL_MS) {
+      const avgFps = (this.frameCount * 1000) / elapsed;
+      const avgLatency = this.latencySum / this.frameCount;
+      const hands = results.length;
+      const debugSamples = this.showDebugPanel ? results : undefined;
+      this.zone.run(() => {
+        this.metrics.set({ fps: Number(avgFps.toFixed(1)), latencyMs: Number(avgLatency.toFixed(1)), hands });
+        if (debugSamples) this.detectionSamples.set(debugSamples);
+      });
+      this.frameCount = 0;
+      this.latencySum = 0;
+      this.metricsWindowStart = now;
+    }
+
     this.lastFrameTime = now;
 
     requestAnimationFrame(this.tick);
   };
+
+  private updateStartGesture(hand: HandDetectionResult | undefined, now: number): void {
+    if (!this.previewingStartGesture) return;
+
+    // Mirrors the centred Play target: open palm, held deliberately in the middle of the scene.
+    const palmInPlayZone = hand?.gesture === 'OPEN'
+      && hand.landmarks[0]?.x > 0.36 && hand.landmarks[0]?.x < 0.64
+      && hand.landmarks[0]?.y > 0.38 && hand.landmarks[0]?.y < 0.72;
+
+    if (!palmInPlayZone) {
+      this.startGestureBeganAt = null;
+      if (this.lastStartGestureProgress !== 0) {
+        this.lastStartGestureProgress = 0;
+        this.emitInZone(() => this.playGestureProgress.emit(0));
+      }
+      return;
+    }
+
+    if (this.startGestureBeganAt === null) this.startGestureBeganAt = now;
+    const progress = Math.min(1, (now - this.startGestureBeganAt) / this.START_GESTURE_HOLD_MS);
+    const roundedProgress = Math.round(progress * 20) * 5;
+    if (roundedProgress !== this.lastStartGestureProgress) {
+      this.lastStartGestureProgress = roundedProgress;
+      this.emitInZone(() => this.playGestureProgress.emit(roundedProgress));
+    }
+
+    if (progress >= 1) {
+      this.previewingStartGesture = false;
+      this.startGestureBeganAt = null;
+      this.emitInZone(() => this.playGesture.emit());
+    }
+  }
+
+  /** The tick loop runs outside the Angular zone; emit UI-facing events back inside it. */
+  private emitInZone(emit: () => void): void {
+    this.zone.run(emit);
+  }
 
   ngOnDestroy(): void {
     this.destroy$.next();

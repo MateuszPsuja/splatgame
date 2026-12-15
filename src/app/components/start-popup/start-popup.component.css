@@ -66,6 +66,17 @@
   line-height: 1.65;
 }
 
+.popup-error {
+  margin: 0 auto 0.9rem;
+  padding: 0.5rem 0.7rem;
+  color: #ff9fb0;
+  background: rgba(255, 78, 120, 0.1);
+  border: 1px solid rgba(255, 78, 120, 0.35);
+  border-radius: 6px;
+  font-size: 0.68rem;
+  line-height: 1.5;
+}
+
 .popup-content .hint {
   margin: 0 0 1.25rem 0;
   color: #9b9b9b;
@@ -79,6 +90,11 @@
 .how-to b, .how-to span { display:block; }
 .how-to b { color: #d9ff50; font-size: 0.65rem; margin-bottom: 0.35rem; }
 .how-to span { color: #d7dcef; font-size: 0.62rem; line-height: 1.45; }
+.gesture-target { display: grid; justify-items: center; gap: 0.35rem; margin: 1rem auto -0.55rem; color: #55f7de; font-size: 0.61rem; font-weight: 500; letter-spacing: 0.12em; }
+.gesture-target__ring { position: relative; display: grid; place-items: center; width: 58px; height: 58px; border: 2px solid rgba(85,247,222,.35); border-radius: 50%; background: conic-gradient(#55f7de var(--progress), rgba(85,247,222,.1) 0); box-shadow: 0 0 20px rgba(85,247,222,.18); }
+.gesture-target__ring::before { content: ''; position: absolute; inset: 4px; border-radius: 50%; background: #151b32; }
+.gesture-target__ring span { position: relative; font-size: 1.35rem; filter: drop-shadow(0 0 7px rgba(85,247,222,.65)); }
+.gesture-target small { color: #9ba6c5; font-size: 0.54rem; letter-spacing: .08em; }
 .final-score { display: grid; margin: 1.2rem 0 1.5rem; }
 .final-score span { color: #9ba6c5; font-size: 0.68rem; letter-spacing: 0.12em; text-transform: uppercase; }
 .final-score strong { color: #d9ff50; font-family: 'Bungee', Impact, sans-serif; font-size: 3.25rem; line-height: 1; text-shadow: 3px 3px #ff4e78; }
