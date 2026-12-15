@@ -47,7 +47,7 @@ export class AppComponent {
 
   async onStart(): Promise<void> {
     this.popupError = undefined;
-    if (this.gestureReady) {
+    if (this.gestureReady || this.detector?.running) {
       this.beginRound();
       return;
     }
@@ -96,7 +96,7 @@ export class AppComponent {
     this.popupSubtitle = undefined;
     this.popupShowScore = true;
     this.popupScore = finalScore;
-    this.popupButtonText = 'Enable camera';
+    this.popupButtonText = 'Play Game';
     this.gestureReady = false;
     this.gestureProgress = 0;
     this.showPopup = true;

@@ -36,6 +36,7 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
   @Output() startError = new EventEmitter<string>();
 
   running = false;
+  roundActive = false;
   sidebarCollapsed = true; // start minimized
   showDebugPanel = false; // hide camera/debug column by default
   showRightColumn = true; // keep right column rendered but collapsed
@@ -82,13 +83,14 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
     // Subscribe to target miss events to update miss counter (count down)
     this.threeJs.targetMiss$.pipe(takeUntil(this.destroy$)).subscribe(() => {
       this.zone.run(() => {
+        if (!this.roundActive) return;
         this.audio.playMiss();
         if (this.misses > 0) {
           this.misses -= 1;
         }
-        // When misses reach zero, stop the game and emit game-over with the score
+        // When misses reach zero, end the round and emit game-over with the score
         if (this.misses === 0) {
-          this.stop();
+          this.endRound();
           this.gameOver.emit(this.score);
         }
       });
@@ -132,12 +134,21 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
   /** Switch an already-running camera preview into the playable round. */
   startRound(): void {
     if (!this.running) return;
+    this.roundActive = true;
     this.previewingStartGesture = false;
     this.startGestureBeganAt = null;
     this.playGestureProgress.emit(0);
     this.score = 0;
     this.misses = 5;
     this.threeJs.clearSplats();
+    this.threeJs.resetBall();
+  }
+
+  endRound(): void {
+    this.roundActive = false;
+    this.previewingStartGesture = false;
+    this.startGestureBeganAt = null;
+    this.playGestureProgress.emit(0);
     this.threeJs.resetBall();
   }
 
@@ -227,7 +238,7 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
     // Prefer RIGHT hand for interaction, but fall back to the first detected hand (supports left-hand users)
     const primaryHand = results.find(h => h.handedness === 'RIGHT') ?? results[0];
     this.updateStartGesture(primaryHand, now);
-    if (primaryHand && !this.previewingStartGesture) {
+    if (primaryHand && !this.previewingStartGesture && this.roundActive) {
       // Calculate bounding box center of all hand landmarks
       let minX = Infinity, maxX = -Infinity;
       let minY = Infinity, maxY = -Infinity;
