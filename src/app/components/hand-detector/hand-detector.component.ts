@@ -110,6 +110,8 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
         this.lastHitPoints = this.multiplier;
         this.lastHitMultiplier = this.multiplier;
         this.threeJs.setStreak(this.streak);
+        this.audio.speakHit(this.multiplier, evt.bullseye);
+        this.audio.setMusicIntensity(this.streak);
         if (evt.bullseye) {
           this.audio.playBullseye();
         } else {
@@ -128,6 +130,7 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
         this.streak = 0;
         this.multiplier = 1;
         this.threeJs.setStreak(0);
+        this.audio.setMusicIntensity(0);
         this.audio.playMiss();
         this.triggerMissFlash();
         if (this.misses > 0) {
@@ -136,6 +139,7 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
         // When misses reach zero, end the round and emit game-over with the score
         if (this.misses === 0) {
           this.threeJs.setGameOverMood(true);
+          this.audio.setMusicMood('gameover');
           this.endRound();
           this.gameOver.emit(this.score);
         }
@@ -189,6 +193,9 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
     this.streak = 0;
     this.multiplier = 1;
     this.popups.set([]);
+    this.audio.startMusic();
+    this.audio.setMusicMood('play');
+    this.audio.cancelSpeech();
     this.threeJs.setStreak(0);
     this.threeJs.setGameOverMood(false);
     this.threeJs.clearSplats();
@@ -265,6 +272,8 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
     this.running = false;
     this.previewingStartGesture = false;
     this.startGestureBeganAt = null;
+    this.audio.stopMusic();
+    this.audio.cancelSpeech();
     this.camera.stop();
     this.visualizer.clear();
     this.handVisualizer?.clear();

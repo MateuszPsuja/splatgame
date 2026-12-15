@@ -1,6 +1,7 @@
 import { Component, ViewChild } from '@angular/core';
 import { HandDetectorComponent } from './components/hand-detector/hand-detector.component';
 import { StartPopupComponent } from './components/start-popup/start-popup.component';
+import { FireworksComponent } from './components/fireworks/fireworks.component';
 import { AudioService } from './services/audio.service';
 import { ScoreService } from './services/score.service';
 import { ScoreEntry } from './models/score.types';
@@ -8,7 +9,7 @@ import { ScoreEntry } from './models/score.types';
 @Component({
   selector: 'app-root',
   standalone: true,
-  imports: [HandDetectorComponent, StartPopupComponent],
+  imports: [HandDetectorComponent, StartPopupComponent, FireworksComponent],
   template: `
     <app-start-popup
       [visible]="showPopup"
@@ -37,10 +38,13 @@ import { ScoreEntry } from './models/score.types';
       (playGestureProgress)="onGestureProgress($event)"
       (startError)="onHandStartError($event)"
     ></app-hand-detector>
+
+    <app-fireworks #fireworks></app-fireworks>
   `,
 })
 export class AppComponent {
   @ViewChild('detector') detector!: HandDetectorComponent;
+  @ViewChild('fireworks') fireworks?: FireworksComponent;
 
   constructor(
     private readonly audio: AudioService,
@@ -66,6 +70,8 @@ export class AppComponent {
   highlight: ScoreEntry | null = null;
 
   async onStart(): Promise<void> {
+    // Synchronous user-gesture path: unlock speech before any await.
+    this.audio.primeSpeech();
     this.popupError = undefined;
     if (this.showNameForm) {
       const trimmed = this.playerName.trim();
@@ -127,7 +133,14 @@ export class AppComponent {
   }
 
   onGameOver(finalScore: number): void {
+    const entry = this.scores.addScore(this.playerName || 'Player', finalScore);
+    const isBestScore = finalScore > 0 && this.scores.top(1)[0] === entry;
     this.audio.playGameOver();
+    this.audio.speakGameOver(finalScore);
+    if (isBestScore) {
+      this.audio.playVictory();
+      this.fireworks?.launch();
+    }
     this.popupError = undefined;
     this.popupTitle = 'Game Over';
     this.popupSubtitle = undefined;
@@ -137,7 +150,7 @@ export class AppComponent {
     this.gestureReady = false;
     this.gestureProgress = 0;
     this.showNameForm = false;
-    this.highlight = this.scores.addScore(this.playerName || 'Player', finalScore);
+    this.highlight = entry;
     this.leaderboard = this.scores.top();
     this.showNewPlayer = true;
     this.showPopup = true;
