@@ -14,6 +14,8 @@ export interface HandDetectionResult {
   confidence: number;
   gesture: GestureType;
   fingerStates: FingerStates;
+  /** Estimated distance from the camera in meters (pinhole apparent-size model); null when unavailable. */
+  depthM: number | null;
 }
 
 export interface FingerStates {

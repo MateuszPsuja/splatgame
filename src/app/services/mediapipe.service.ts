@@ -21,6 +21,17 @@ export class MediapipeService implements OnDestroy {
   // detect calls (including warm-up); bump by 1 if a caller passes a stale one.
   private lastDetectTimestamp = 0;
 
+  // Monocular depth estimation (pinhole apparent-size model):
+  // depthM = focalPx * realHandSizeM / handPixelSize.
+  private readonly DEPTH_MIN_M = 0.25;
+  private readonly DEPTH_MAX_M = 2.0;
+  private readonly DEPTH_EMA_ALPHA = 0.45;
+  private readonly DEPTH_HFOV_RAD = (60 * Math.PI) / 180; // typical webcam horizontal FOV
+  // Per-handedness EMA state; reset when a hand is (re)acquired so stale values
+  // from a previous grab don't leak into the new one.
+  private depthEma: Record<'LEFT' | 'RIGHT', number | null> = { LEFT: null, RIGHT: null };
+  private depthHandSeen: Record<'LEFT' | 'RIGHT', boolean> = { LEFT: false, RIGHT: false };
+
   constructor(private readonly zone: NgZone) {}
 
   async initialize(): Promise<void> {
@@ -134,7 +145,7 @@ export class MediapipeService implements OnDestroy {
       const timestamp = timestampMs > this.lastDetectTimestamp ? timestampMs : this.lastDetectTimestamp + 1;
       this.lastDetectTimestamp = timestamp;
       const result = this.landmarker.detectForVideo(source, timestamp);
-      return this.toResults(result);
+      return this.toResults(result, width, height);
     } catch (error) {
       if (!this.detectFailed) {
         this.detectFailed = true;
@@ -144,9 +155,20 @@ export class MediapipeService implements OnDestroy {
     }
   }
 
-  private toResults(result: any): HandDetectionResult[] {
+  private toResults(result: any, frameW: number, frameH: number): HandDetectionResult[] {
     if (!result || !result.landmarks) {
       return [];
+    }
+
+    // Slots not detected this frame lose their "seen" state so the next
+    // detection starts a fresh EMA instead of smoothing from a stale value.
+    const seen = new Set<string>();
+    for (const h of result.handedness ?? []) {
+      const name = h?.[0]?.categoryName?.toUpperCase();
+      if (name === 'LEFT' || name === 'RIGHT') seen.add(name);
+    }
+    for (const slot of ['LEFT', 'RIGHT'] as const) {
+      if (!seen.has(slot)) this.depthHandSeen[slot] = false;
     }
 
     return result.landmarks.map((landmarks: any[], index: number) => {
@@ -164,9 +186,56 @@ export class MediapipeService implements OnDestroy {
 
       const fingerStates = this.detectFingerStates(mapped, handedness);
       const gesture = this.classifyGesture(fingerStates);
+      const depthM = this.computeDepthM(result.worldLandmarks?.[index], mapped, handedness, frameW, frameH);
 
-      return { landmarks: mapped, handedness, confidence, gesture, fingerStates };
+      return { landmarks: mapped, handedness, confidence, gesture, fingerStates, depthM };
     });
+  }
+
+  /**
+   * Estimate the hand's distance from the camera in meters via the pinhole
+   * apparent-size model: the wrist (0) ↔ middle-MCP (9) span is measured in
+   * real-world meters from worldLandmarks and in pixels from the normalized
+   * landmarks, then depthM = focalPx * realSizeM / pixelSize. Smoothed with a
+   * per-hand EMA and clamped to a sane arm's-reach range.
+   */
+  private computeDepthM(
+    worldLandmarks: any[] | undefined,
+    landmarks: HandLandmark[],
+    handedness: 'LEFT' | 'RIGHT',
+    frameW: number,
+    frameH: number,
+  ): number | null {
+    if (!worldLandmarks || worldLandmarks.length < 10 || !frameW || !frameH) {
+      return null;
+    }
+
+    const w0 = worldLandmarks[0];
+    const w9 = worldLandmarks[9];
+    const realSizeM = Math.hypot(w9.x - w0.x, w9.y - w0.y, w9.z - w0.z);
+
+    const n0 = landmarks[0];
+    const n9 = landmarks[9];
+    const pixelSize = Math.hypot((n9.x - n0.x) * frameW, (n9.y - n0.y) * frameH);
+
+    if (!(realSizeM > 0.02) || !(pixelSize > 1)) {
+      return null;
+    }
+
+    const focalPx = frameW / 2 / Math.tan(this.DEPTH_HFOV_RAD / 2);
+    const raw = (focalPx * realSizeM) / pixelSize;
+    const clamped = Math.min(this.DEPTH_MAX_M, Math.max(this.DEPTH_MIN_M, raw));
+
+    if (!this.depthHandSeen[handedness]) {
+      this.depthHandSeen[handedness] = true;
+      this.depthEma[handedness] = clamped;
+    } else {
+      const prev = this.depthEma[handedness];
+      this.depthEma[handedness] = prev === null
+        ? clamped
+        : prev + (clamped - prev) * this.DEPTH_EMA_ALPHA;
+    }
+    return this.depthEma[handedness];
   }
 
   /**

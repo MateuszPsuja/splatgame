@@ -91,6 +91,9 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
   private readonly START_GESTURE_DROP_GRACE_MS = 350;
   private lastCameraError?: string;
   private lastMediapipeError?: string;
+  // Timestamp (performance.now ms) the grabbed ball lost its hand, 0 = hand present
+  private handLostAt = 0;
+  private readonly HAND_LOST_DROP_MS = 500;
   private frameCount = 0;
   private latencySum = 0;
   private metricsWindowStart = 0;
@@ -232,6 +235,7 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
     this.levelHits = 0;
     this.streak = 0;
     this.multiplier = 1;
+    this.handLostAt = 0;
     this.popups.set([]);
     this.audio.startMusic();
     this.audio.setMusicMood('play');
@@ -351,6 +355,7 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
     this.startGestureBeganAt = null;
     this.startGestureLastSeenAt = null;
     this.startGestureArmedAt = 0;
+    this.handLostAt = 0;
     this.audio.stopMusic();
     this.audio.cancelSpeech();
     this.camera.stop();
@@ -418,30 +423,39 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
     const primaryHand = results.find(h => h.handedness === 'RIGHT') ?? results[0];
     this.updateStartGesture(primaryHand, now);
     if (primaryHand && !this.previewingStartGesture && this.roundActive) {
-      // Calculate bounding box center of all hand landmarks
+      // Calculate bounding box center of all hand landmarks (x/y only; depth
+      // comes from the pinhole depth estimate, not landmark z)
       let minX = Infinity, maxX = -Infinity;
       let minY = Infinity, maxY = -Infinity;
-      let minZ = Infinity, maxZ = -Infinity;
-      
+
       for (const lm of primaryHand.landmarks) {
         minX = Math.min(minX, lm.x);
         maxX = Math.max(maxX, lm.x);
         minY = Math.min(minY, lm.y);
         maxY = Math.max(maxY, lm.y);
-        minZ = Math.min(minZ, lm.z);
-        maxZ = Math.max(maxZ, lm.z);
       }
-      
+
       // Center of bounding box
       const centerX = (minX + maxX) / 2;
       const centerY = (minY + maxY) / 2;
-      const centerZ = (minZ + maxZ) / 2;
-      
+
       const isGrabbing = primaryHand.gesture === 'GRAB';
       // Pass bounding box center coordinates - let three.js handle the mapping
       // Pass whether this is a right hand so threeJs can handle handedness if needed
       const isRight = primaryHand.handedness === 'RIGHT';
-      this.threeJs.updateBall(centerX, centerY, centerZ, isGrabbing, isRight);
+      this.threeJs.updateBall(centerX, centerY, primaryHand.depthM, isGrabbing, isRight);
+      this.handLostAt = 0;
+    } else if (this.threeJs.isBallGrabbed()) {
+      // Hand vanished while holding the ball: drop it after a grace period so
+      // it falls to the back wall (a miss) instead of freezing mid-air.
+      if (this.handLostAt === 0) {
+        this.handLostAt = now;
+      } else if (now - this.handLostAt >= this.HAND_LOST_DROP_MS) {
+        this.handLostAt = 0;
+        this.threeJs.dropBall();
+      }
+    } else {
+      this.handLostAt = 0;
     }
 
     // Render 3D scene

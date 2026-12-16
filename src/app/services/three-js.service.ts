@@ -215,13 +215,20 @@ export class ThreeJsService implements OnDestroy {
   private ballGrabbed = false;
   private ballNormalizedX = 0.5; // Start center X
   private ballNormalizedY = 0.7; // Lower value for bottom, but visible
-  private ballNormalizedZ = 0; // Center of box on Z axis
+  private ballNormalizedZ = 0.357; // Normalized depth 0 (near) .. 1 (far); spawn value maps to z = 1.5
+  // Perspective compensation while grabbed: world scale grows with camera
+  // distance so the ball's apparent (screen) size stays at the spawn size
+  // even when the hand moves it near/far in depth. Reset to 1 on release.
+  private grabScale = 1;
 
-  // Velocity tracking for throw mechanics
+  // Velocity tracking for throw mechanics (ball's scene-space positions while grabbed)
   private velocityTracker: VelocityTracker = {
     positions: [],
     maxSamples: 10, // Track last 10 samples for velocity calculation
   };
+  // Consecutive non-GRAB frames while grabbed; a throw only fires at >= 2 so
+  // single-frame classifier flicker can't release the ball accidentally.
+  private nonGrabFrames = 0;
 
   // Ball physics state
   private ballPhysics: BallPhysics = {
@@ -232,13 +239,25 @@ export class ThreeJsService implements OnDestroy {
   };
 
   // Physics constants
-  private readonly THROW_MULTIPLIER = 6; // Amplify throw velocity
+  private readonly THROW_SCALE = 1.0; // Scene-space velocity is already in units/frame
+  private readonly THROW_SPEED_CUT = 0.75; // Requested 25% slower throws
+  private readonly MAX_THROW_SPEED = 0.22; // Per-axis cap, units/frame
   private readonly DAMPING = 0.98; // Velocity damping per frame (less friction)
   private readonly DAMPING_Z = 0.995; // Less damping on Z to ensure ball reaches back wall
-  private readonly GRAVITY = 0.001; // Slight gravity effect
+  private readonly GRAVITY = 0.00075; // Slight gravity effect (×0.75 to match slower throws)
   private readonly MIN_VELOCITY = 0.001; // Stop threshold
-  private readonly MIN_THROW_VELOCITY = 0.1; // Minimum velocity to register as a throw
-  private readonly MIN_Z_VELOCITY = -0.08; // Minimum Z velocity to ensure ball reaches back wall
+  private readonly MIN_Z_VELOCITY = -0.06; // Minimum Z velocity to ensure ball reaches back wall
+  // Forward-assist ramp rate: Z velocity accelerates gently toward MIN_Z_VELOCITY
+  // instead of snapping, so a released ball keeps its natural initial motion.
+  private readonly FORWARD_ASSIST_ACCEL = 0.006;
+  // Depth→scene-Z mapping: hand 0.45 m from camera → near (3.0), 1.05 m → far (-1.2).
+  // Narrow band = high sensitivity: small hand movements produce visible Z motion.
+  private readonly DEPTH_NEAR_M = 0.45;
+  private readonly DEPTH_FAR_M = 1.05;
+  private readonly DEPTH_NEAR_Z = 3.0;
+  private readonly DEPTH_FAR_Z = -1.2;
+  // Normalized depth whose mapped scene Z equals the old spawn position (z = 1.5)
+  private readonly BALL_SPAWN_NORM_Z = (3.0 - 1.5) / 4.2;
   private readonly BACK_WALL_Z = -4.5; // Z position of back wall (inside the box)
   private readonly FRONT_WALL_Z = 4.5; // Z position of front wall
   private readonly SIDE_WALL_X = 2.8; // X boundary
@@ -885,7 +904,7 @@ export class ThreeJsService implements OnDestroy {
     const ball = new THREE.Mesh(geometry, material);
     const posX = (this.ballNormalizedX - 0.5) * 6;
     const posY = (0.5 - this.ballNormalizedY) * 4.5;
-    const posZ = 1.5 + this.ballNormalizedZ * 15;
+    const posZ = this.DEPTH_NEAR_Z + (this.DEPTH_FAR_Z - this.DEPTH_NEAR_Z) * this.ballNormalizedZ;
     ball.position.set(posX, posY, Math.max(-1, Math.min(4, posZ)));
     scene.add(ball);
 
@@ -907,8 +926,9 @@ export class ThreeJsService implements OnDestroy {
     return distance < 0.15; // Moderate grab radius
   }
 
-  /** Update ball based on hand position and grab state */
-  updateBall(handX: number, handY: number, handZ: number, isGrabbing: boolean, isRightHand: boolean): void {
+  /** Update ball based on hand position and grab state. depthM is the estimated
+   *  hand distance from the camera in meters (null = hold the previous depth). */
+  updateBall(handX: number, handY: number, depthM: number | null, isGrabbing: boolean, isRightHand: boolean): void {
     if (!this.ball) return;
 
     // Only right hand can grab
@@ -924,91 +944,103 @@ export class ThreeJsService implements OnDestroy {
     // Start grabbing: need grab gesture AND hand near ball (x,y proximity check)
     if (!this.ballGrabbed && isGrabbing && this.isHandNearBall(handX, handY)) {
       this.ballGrabbed = true;
+      this.nonGrabFrames = 0;
       this.velocityTracker.positions = []; // Reset velocity tracking
       this.clearTrail();
       this.ballGrabbed$.next();
     }
 
-    // While grabbed, keep moving ball with hand and track velocity
+    // While grabbed, keep moving ball with hand and track its scene-space velocity
     if (this.ballGrabbed && isGrabbing) {
-      this.trackVelocity(handX, handY, handZ);
-      this.moveBallTo(handX, handY, handZ);
+      this.nonGrabFrames = 0;
+      this.moveBallTo(handX, handY, depthM);
+      this.trackVelocity();
     }
 
-    // Stop grabbing: release gesture (open hand) - calculate throw velocity
+    // Stop grabbing: release gesture (open hand), debounced over 2 consecutive
+    // frames so classifier flicker can't fire an accidental throw.
     if (this.ballGrabbed && !isGrabbing) {
-      this.ballGrabbed = false;
-      this.calculateAndApplyThrowVelocity();
-      // Stretch along the throw axis (mostly -Z toward the back wall).
-      if (this.ballPhysics.isFlying) this.triggerDeform(2, 0.35);
-      this.ballThrown$.next();
+      this.nonGrabFrames += 1;
+      if (this.nonGrabFrames >= 2) {
+        this.ballGrabbed = false;
+        this.nonGrabFrames = 0;
+        this.calculateAndApplyThrowVelocity();
+        // Stretch along the throw axis (mostly -Z toward the back wall).
+        if (this.ballPhysics.isFlying) this.triggerDeform(2, 0.35);
+        this.ballThrown$.next();
+      }
     }
   }
 
-  /** Track hand position for velocity calculation */
-  private trackVelocity(x: number, y: number, z: number): void {
+  /** Release the ball with zero velocity (hand lost mid-grab). The ball falls
+   *  and drifts to the back wall via the forward-assist clamp, counting a miss. */
+  dropBall(): void {
+    if (!this.ballGrabbed) return;
+    this.ballGrabbed = false;
+    this.nonGrabFrames = 0;
+    this.velocityTracker.positions = [];
+    this.ballPhysics.velocityX = 0;
+    this.ballPhysics.velocityY = 0;
+    this.ballPhysics.velocityZ = 0;
+    this.ballPhysics.isFlying = true;
+    this.ballThrown$.next();
+  }
+
+  /** Record the ball's current scene position for throw-velocity calculation. */
+  private trackVelocity(): void {
+    if (!this.ball) return;
     const now = performance.now();
-    this.velocityTracker.positions.push({ x, y, z, time: now });
-    
-    // Keep only the last N samples
-    if (this.velocityTracker.positions.length > this.velocityTracker.maxSamples) {
+    const p = this.ball.position;
+    this.velocityTracker.positions.push({ x: p.x, y: p.y, z: p.z, time: now });
+
+    // Keep only the last ~150 ms / N samples
+    const cutoff = now - 150;
+    while (
+      this.velocityTracker.positions.length &&
+      (this.velocityTracker.positions[0].time < cutoff ||
+        this.velocityTracker.positions.length > this.velocityTracker.maxSamples)
+    ) {
       this.velocityTracker.positions.shift();
     }
   }
 
-  /** Calculate throw velocity from tracked positions */
+  /** Calculate throw velocity from the ball's recent scene-space motion. */
   private calculateAndApplyThrowVelocity(): void {
     const positions = this.velocityTracker.positions;
-    
-    if (positions.length < 3) {
-      // Not enough samples, no throw
-      return;
-    }
+    let vx = 0;
+    let vy = 0;
+    let vz = 0;
 
-    // Calculate velocity from recent samples (weighted toward most recent)
-    const recentSamples = positions.slice(-5); // Use last 5 samples
-    let totalVelocityX = 0;
-    let totalVelocityY = 0;
-    let totalVelocityZ = 0;
-    let totalWeight = 0;
-
-    for (let i = 1; i < recentSamples.length; i++) {
-      const prev = recentSamples[i - 1];
-      const curr = recentSamples[i];
-      const dt = (curr.time - prev.time) / 1000; // Convert to seconds
-      
-      if (dt > 0) {
-        const weight = i; // More recent samples get higher weight
-        totalVelocityX += ((curr.x - prev.x) / dt) * weight;
-        totalVelocityY += ((curr.y - prev.y) / dt) * weight;
-        totalVelocityZ += ((curr.z - prev.z) / dt) * weight;
-        totalWeight += weight;
+    const last = positions[positions.length - 1];
+    if (last) {
+      // Use the samples spanning the last ~120 ms for a stable, spike-limited velocity
+      const cutoff = last.time - 120;
+      let first = positions[0];
+      for (const s of positions) {
+        if (s.time >= cutoff) {
+          first = s;
+          break;
+        }
+      }
+      const dt = (last.time - first.time) / 1000; // seconds
+      if (dt > 0.001 && first !== last) {
+        // Scene units per second → per-frame (matches position += velocity * timeScale)
+        const scale = (this.THROW_SCALE * this.THROW_SPEED_CUT) / (dt * 60);
+        vx = (last.x - first.x) * scale;
+        vy = (last.y - first.y) * scale;
+        vz = (last.z - first.z) * scale;
       }
     }
 
-    if (totalWeight > 0) {
-      // Calculate weighted average velocity
-      const avgVelocityX = totalVelocityX / totalWeight;
-      const avgVelocityY = totalVelocityY / totalWeight;
-      const avgVelocityZ = totalVelocityZ / totalWeight;
+    // Clamp per-axis magnitude so a huge flick can't teleport the ball
+    const clamp = (v: number): number => Math.max(-this.MAX_THROW_SPEED, Math.min(this.MAX_THROW_SPEED, v));
+    this.ballPhysics.velocityX = clamp(vx);
+    this.ballPhysics.velocityY = clamp(vy);
+    this.ballPhysics.velocityZ = clamp(vz);
 
-      // Apply throw multiplier - primarily interested in Z (depth) movement
-      // Negative Z velocity means moving toward camera, which should throw ball away (negative scene Z)
-      this.ballPhysics.velocityX = avgVelocityX * this.THROW_MULTIPLIER * 0.5; // increase horizontal sensitivity
-      this.ballPhysics.velocityY = -avgVelocityY * this.THROW_MULTIPLIER * 0.2;
-      this.ballPhysics.velocityZ = avgVelocityZ * this.THROW_MULTIPLIER * 0.8; // Z movement for throwing
-      
-      // Ensure Z velocity is always negative (toward back wall) and strong enough to reach it
-      if (this.ballPhysics.velocityZ > this.MIN_Z_VELOCITY) {
-        this.ballPhysics.velocityZ = this.MIN_Z_VELOCITY;
-      }
-      
-      this.ballPhysics.isFlying = true;
-    } else {
-      // No velocity samples - still throw with minimum velocity
-      this.ballPhysics.velocityZ = this.MIN_Z_VELOCITY;
-      this.ballPhysics.isFlying = true;
-    }
+    // No forward-assist snap here: the ball inherits the hand's velocity as-is
+    // and updatePhysics() ramps the assist in gradually during flight.
+    this.ballPhysics.isFlying = true;
 
     // Clear velocity tracker
     this.velocityTracker.positions = [];
@@ -1147,9 +1179,13 @@ export class ThreeJsService implements OnDestroy {
     this.ballPhysics.velocityY *= this.DAMPING;
     this.ballPhysics.velocityZ *= this.DAMPING_Z;
 
-    // Ensure Z velocity stays strong enough to reach back wall
+    // Forward assist ramps in gently so a released ball keeps its natural
+    // motion instead of snapping to a constant backward speed.
     if (this.ballPhysics.velocityZ > this.MIN_Z_VELOCITY) {
-      this.ballPhysics.velocityZ = this.MIN_Z_VELOCITY;
+      this.ballPhysics.velocityZ = Math.max(
+        this.MIN_Z_VELOCITY,
+        this.ballPhysics.velocityZ - this.FORWARD_ASSIST_ACCEL,
+      );
     }
 
     // Collision detection with walls
@@ -1282,10 +1318,10 @@ export class ThreeJsService implements OnDestroy {
     }
     this.ball = undefined;
 
-    // Reset position to default
+    // Reset position to default (spawn depth maps to the old z = 1.5 spawn point)
     this.ballNormalizedX = 0.5;
     this.ballNormalizedY = 0.7; // Lower value for bottom, but visible
-    this.ballNormalizedZ = 0;
+    this.ballNormalizedZ = this.BALL_SPAWN_NORM_Z;
 
     // Reset physics
     this.ballPhysics = {
@@ -1295,6 +1331,8 @@ export class ThreeJsService implements OnDestroy {
       isFlying: false,
     };
     this.ballGrabbed = false;
+    this.nonGrabFrames = 0;
+    this.grabScale = 1;
     this.ballDissolving = false;
     this.dissolveProgress = 0;
     this.clearTrail();
@@ -1311,7 +1349,7 @@ export class ThreeJsService implements OnDestroy {
     // Reverse mapping from scene coords to normalized coords
     this.ballNormalizedX = (this.ball.position.x / 6) + 0.5;
     this.ballNormalizedY = 0.5 - (this.ball.position.y / 4.5);
-    this.ballNormalizedZ = (this.ball.position.z - 1.5) / 15;
+    this.ballNormalizedZ = Math.max(0, Math.min(1, (this.DEPTH_NEAR_Z - this.ball.position.z) / (this.DEPTH_NEAR_Z - this.DEPTH_FAR_Z)));
   }
 
   /** Create a paint splat on the back wall (one shader quad + impact particles). */
@@ -1437,19 +1475,26 @@ export class ThreeJsService implements OnDestroy {
 
   private applyBallDeform(): void {
     if (!this.ball || this.ballDissolving) return; // dissolve owns the scale while it runs
+    // After a release the grab size-compensation eases back to 1 instead of
+    // snapping, so the ball doesn't visibly shrink at the release instant.
+    if (!this.ballGrabbed && this.grabScale !== 1) {
+      this.grabScale += (1 - this.grabScale) * 0.15;
+      if (Math.abs(this.grabScale - 1) < 0.005) this.grabScale = 1;
+    }
+    const s = this.grabScale;
     if (this.deformDecay > 0) {
       this.deformDecay -= 1;
       const t = this.deformDecay / 9;
       const d = this.deformAmount * t * t; // ease-out
       if (this.deformAxis === 2) {
-        this.ball.scale.set(1 - d * 0.5, 1 - d * 0.5, 1 + d);
+        this.ball.scale.set((1 - d * 0.5) * s, (1 - d * 0.5) * s, (1 + d) * s);
       } else if (this.deformAxis === 0) {
-        this.ball.scale.set(1 + d, 1 - d * 0.5, 1 - d * 0.5);
+        this.ball.scale.set((1 + d) * s, (1 - d * 0.5) * s, (1 - d * 0.5) * s);
       } else {
-        this.ball.scale.set(1 - d * 0.5, 1 + d, 1 - d * 0.5);
+        this.ball.scale.set((1 - d * 0.5) * s, (1 + d) * s, (1 - d * 0.5) * s);
       }
     } else {
-      this.ball.scale.set(1, 1, 1);
+      this.ball.scale.setScalar(s);
     }
   }
 
@@ -1616,25 +1661,35 @@ export class ThreeJsService implements OnDestroy {
     this.clearTrail();
   }
 
-  /** Move ball to normalized position including z with smoothing */
-  private moveBallTo(x: number, y: number, z: number): void {
+  /** Move ball to the hand position, mapping estimated depth (meters) to scene Z */
+  private moveBallTo(x: number, y: number, depthM: number | null): void {
     if (!this.ball) return;
-    
+
     // Smooth the values to reduce jitter (lerp toward target)
     const smoothing = 0.45; // increase so ball follows hand more responsively
     this.ballNormalizedX += (x - this.ballNormalizedX) * smoothing;
     this.ballNormalizedY += (y - this.ballNormalizedY) * smoothing;
-    this.ballNormalizedZ += (z - this.ballNormalizedZ) * smoothing;
+    if (depthM !== null) {
+      // 0 = hand at DEPTH_NEAR_M (ball near camera), 1 = at DEPTH_FAR_M (ball at back)
+      const normDepth = Math.max(0, Math.min(1, (depthM - this.DEPTH_NEAR_M) / (this.DEPTH_FAR_M - this.DEPTH_NEAR_M)));
+      // Z follows faster than x/y so depth motion reads clearly on screen
+      this.ballNormalizedZ += (normDepth - this.ballNormalizedZ) * 0.6;
+    }
+    // else: depthM null → hold the previous z target
 
     // Map normalized coords (0-1) to scene coords
     const posX = (this.ballNormalizedX - 0.5) * 6;
     const posY = (0.5 - this.ballNormalizedY) * 4.5;
-    // Z mapping: hand closer to camera (negative z) = ball at back of box (lower posZ)
-    // hand further from camera (positive z) = ball closer to camera (higher posZ)
-    const posZ = 1.5 + this.ballNormalizedZ * 15;
+    const posZ = this.DEPTH_NEAR_Z + (this.DEPTH_FAR_Z - this.DEPTH_NEAR_Z) * this.ballNormalizedZ;
+    const z = Math.max(-1.5, Math.min(4, posZ));
     this.ball.position.x = posX;
     this.ball.position.y = posY;
-    this.ball.position.z = Math.max(-1, Math.min(4, posZ));
+    this.ball.position.z = z;
+
+    // Keep the apparent size constant: world scale proportional to camera distance
+    const spawnZ = this.DEPTH_NEAR_Z + (this.DEPTH_FAR_Z - this.DEPTH_NEAR_Z) * this.BALL_SPAWN_NORM_Z;
+    const dist = Math.max(0.2, this.cameraBase.z - z);
+    this.grabScale = Math.max(0.15, Math.min(2.5, dist / (this.cameraBase.z - spawnZ)));
   }
 
   /** Check if ball is currently grabbed */
@@ -1668,8 +1723,8 @@ export class ThreeJsService implements OnDestroy {
     
     this.ballNormalizedX = 0.5;
     this.ballNormalizedY = 0.7; // Lower value for bottom, but visible
-    this.ballNormalizedZ = 0;
-    
+    this.ballNormalizedZ = this.BALL_SPAWN_NORM_Z;
+
     this.ballPhysics = {
       velocityX: 0,
       velocityY: 0,
@@ -1677,6 +1732,8 @@ export class ThreeJsService implements OnDestroy {
       isFlying: false,
     };
     this.ballGrabbed = false;
+    this.nonGrabFrames = 0;
+    this.grabScale = 1;
     this.ballDissolving = false;
     this.dissolveProgress = 0;
 
@@ -1819,6 +1876,8 @@ export class ThreeJsService implements OnDestroy {
     };
     this.velocityTracker.positions = [];
     this.ballGrabbed = false;
+    this.nonGrabFrames = 0;
+    this.grabScale = 1;
     this.trauma = 0;
     this.timeScale = 1;
     this.hitStopHold = 0;
