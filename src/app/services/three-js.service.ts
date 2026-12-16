@@ -553,7 +553,6 @@ export class ThreeJsService implements OnDestroy {
     this.targetInnerRadius = innerRadius;
     this.targetCenterX = 0;
     this.targetCenterY = 0;
-    console.log(`Created target on back wall with radius ${radius.toFixed(2)}`);
   }
 
   private createWallMaterial(color: number): THREE.MeshStandardMaterial {
@@ -641,7 +640,6 @@ export class ThreeJsService implements OnDestroy {
       this.velocityTracker.positions = []; // Reset velocity tracking
       this.clearTrail();
       this.ballGrabbed$.next();
-      console.log('Ball grabbed!');
     }
 
     // While grabbed, keep moving ball with hand and track velocity
@@ -657,7 +655,6 @@ export class ThreeJsService implements OnDestroy {
       // Stretch along the throw axis (mostly -Z toward the back wall).
       if (this.ballPhysics.isFlying) this.triggerDeform(2, 0.35);
       this.ballThrown$.next();
-      console.log('Ball released with throw!');
     }
   }
 
@@ -678,7 +675,6 @@ export class ThreeJsService implements OnDestroy {
     
     if (positions.length < 3) {
       // Not enough samples, no throw
-      console.log('Not enough velocity samples for throw');
       return;
     }
 
@@ -721,12 +717,10 @@ export class ThreeJsService implements OnDestroy {
       }
       
       this.ballPhysics.isFlying = true;
-      console.log(`Throw velocity: X=${this.ballPhysics.velocityX.toFixed(3)}, Y=${this.ballPhysics.velocityY.toFixed(3)}, Z=${this.ballPhysics.velocityZ.toFixed(3)}`);
     } else {
       // No velocity samples - still throw with minimum velocity
       this.ballPhysics.velocityZ = this.MIN_Z_VELOCITY;
       this.ballPhysics.isFlying = true;
-      console.log('No velocity data, applying minimum throw');
     }
 
     // Clear velocity tracker
@@ -895,7 +889,6 @@ export class ThreeJsService implements OnDestroy {
       this.createSplat(pos.x, pos.y, this.currentBallColor, miss, bullseye);
 
       if (hitTarget) {
-        console.log('Target hit at', pos.x.toFixed(2), pos.y.toFixed(2), bullseye ? '(BULLSEYE)' : '');
         // Screen-space coords for the DOM score popup (listener fills in the text).
         const screen = this.projectToScreen(pos.x, pos.y, this.BACK_WALL_Z);
         this.targetHit$.next({ bullseye });
@@ -935,7 +928,6 @@ export class ThreeJsService implements OnDestroy {
       this.ballDissolving = true;
       this.dissolveProgress = 0;
       this.clearTrail();
-      console.log('Hit back wall - dissolving!');
       return;
     }
 
@@ -1003,7 +995,6 @@ export class ThreeJsService implements OnDestroy {
 
     // Create new ball with different color
     this.createBall(this.scene);
-    console.log('New ball spawned!');
   }
 
   /** Sync normalized coordinates from ball's current 3D position */
@@ -1316,7 +1307,6 @@ export class ThreeJsService implements OnDestroy {
     this.impactRings = [];
     this.pools?.clear();
     this.clearTrail();
-    console.log('Cleared all splats');
   }
 
   /** Move ball to normalized position including z with smoothing */
@@ -1393,7 +1383,6 @@ export class ThreeJsService implements OnDestroy {
 
     // Create new ball with different color
     this.createBall(this.scene);
-    console.log('Ball reset to starting position');
   }
 
   /** Render a single frame (called from external animation loop) */
