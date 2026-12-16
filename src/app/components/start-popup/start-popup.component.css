@@ -157,8 +157,9 @@
 }
 
 .btn-start b { font-size: 1.25rem; line-height: 0.7; }
-.btn-start:active { transform: translate(3px, 3px); box-shadow: 2px 2px #ff4e78; }
-.btn-start:hover { transform: translate(-2px, -2px); box-shadow: 7px 7px #ff4e78; background: #fff; }
+.btn-start:disabled { opacity: 0.6; cursor: not-allowed; box-shadow: 5px 5px #ff4e78; }
+.btn-start:active:not(:disabled) { transform: translate(3px, 3px); box-shadow: 2px 2px #ff4e78; }
+.btn-start:hover:not(:disabled) { transform: translate(-2px, -2px); box-shadow: 7px 7px #ff4e78; background: #fff; }
 
 .btn-secondary {
   display: inline-flex;

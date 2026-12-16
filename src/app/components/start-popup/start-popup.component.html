@@ -42,7 +42,7 @@
     <p class="leaderboard-empty" *ngIf="leaderboard.length === 0 && !showScore">No scores yet — be the first</p>
     <div class="actions">
       <button class="btn-secondary" type="button" *ngIf="showNewPlayer" (click)="newPlayer.emit()"><span>New Player</span></button>
-      <button class="btn-start" (click)="onStart()"><span>{{ buttonText }}</span><b>↗</b></button>
+      <button class="btn-start" [disabled]="buttonDisabled" (click)="onStart()"><span>{{ buttonText }}</span><b>↗</b></button>
     </div>
     <p class="permission-note" *ngIf="!showScore">Camera required · Right hand recommended</p>
   </div>

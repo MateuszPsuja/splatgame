@@ -18,6 +18,7 @@ import { ScoreEntry } from './models/score.types';
       [showScore]="popupShowScore"
       [score]="popupScore"
       [buttonText]="popupButtonText"
+      [buttonDisabled]="popupStarting"
       [gestureReady]="gestureReady"
       [gestureProgress]="gestureProgress"
       [error]="popupError"
@@ -61,6 +62,7 @@ export class AppComponent {
   popupShowScore = false;
   popupScore = 0;
   popupButtonText = 'Enable camera';
+  popupStarting = false;
   gestureReady = false;
   gestureProgress = 0;
   popupError?: string;
@@ -71,6 +73,7 @@ export class AppComponent {
   highlight: ScoreEntry | null = null;
 
   async onStart(): Promise<void> {
+    if (this.popupStarting) return;
     // Synchronous user-gesture path: unlock speech before any await.
     this.audio.primeSpeech();
     this.popupError = undefined;
@@ -89,13 +92,18 @@ export class AppComponent {
       return;
     }
 
+    this.popupStarting = true;
+    this.popupButtonText = 'Enabling camera…';
     try {
       await this.detector?.armGestureStart();
+      this.popupStarting = false;
       this.gestureReady = true;
       this.popupTitle = 'Aim to Start';
       this.popupSubtitle = 'Hold an open palm over the cyan target until the ring fills.';
       this.popupButtonText = 'Start now';
     } catch (error) {
+      this.popupStarting = false;
+      this.popupButtonText = 'Enable camera';
       this.gestureReady = false;
       this.showNameForm = true;
       this.popupError =
