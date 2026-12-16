@@ -32,17 +32,33 @@ export class MediapipeService implements OnDestroy {
         'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.8/wasm'
       );
 
-      this.landmarker = await vision.HandLandmarker.createFromOptions(filesetResolver, {
-        baseOptions: { modelAssetPath: MODEL_PATH },
-        numHands: 2,
-        runningMode: 'VIDEO',
-      });
+      this.landmarker = await this.createLandmarker(vision, filesetResolver);
 
       this.stateSubject.next({ initialized: true });
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Failed to initialize MediaPipe';
       this.stateSubject.next({ initialized: false, error: message });
       throw error;
+    }
+  }
+
+  /**
+   * Prefer the GPU delegate: the CPU (XNNPACK) delegate costs ~60-80ms per
+   * 640x360 inference, which alone blows the rAF frame budget. Fall back to
+   * CPU when GPU creation fails (no WebGL / driver issues).
+   */
+  private async createLandmarker(vision: any, filesetResolver: any): Promise<any> {
+    const options = (delegate: 'GPU' | 'CPU') => ({
+      baseOptions: { modelAssetPath: MODEL_PATH, delegate },
+      numHands: 2,
+      runningMode: 'VIDEO' as const,
+    });
+
+    try {
+      return await vision.HandLandmarker.createFromOptions(filesetResolver, options('GPU'));
+    } catch (error) {
+      console.warn('MediaPipe GPU delegate unavailable, falling back to CPU', error);
+      return await vision.HandLandmarker.createFromOptions(filesetResolver, options('CPU'));
     }
   }
 
