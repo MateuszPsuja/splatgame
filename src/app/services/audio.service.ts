@@ -1,7 +1,7 @@
 import { Injectable } from '@angular/core';
 import { MusicMood, SynthwaveMusicEngine } from './music-engine';
 
-type SoundName = 'grab' | 'throw' | 'hit' | 'miss' | 'gameOver' | 'bullseye' | 'victory';
+type SoundName = 'grab' | 'throw' | 'hit' | 'miss' | 'gameOver' | 'bullseye' | 'victory' | 'levelUp';
 
 const MUSIC_LEVEL = 0.5;
 const GAMEOVER_DUCK = 0.3;
@@ -80,6 +80,11 @@ export class AudioService {
     this.play('bullseye');
   }
 
+  /** Short ascending sting for clearing a level. */
+  playLevelUp(): void {
+    this.play('levelUp');
+  }
+
   playMiss(): void {
     this.play('miss');
   }
@@ -149,6 +154,15 @@ export class AudioService {
   speakHit(points: number, bullseye: boolean): void {
     const text = `${bullseye ? 'Bullseye' : 'Hit'}, ${points} ${points === 1 ? 'point' : 'points'}`;
     this.speak(text, 1.05);
+  }
+
+  /** Announce the upcoming level; primed by the start click for iOS. */
+  speakLevel(level: number): void {
+    this.speak(`Level ${level}`, 1.0);
+  }
+
+  speakWin(): void {
+    this.speak('You win!', 1.0);
   }
 
   speakGameOver(score: number): void {
@@ -263,6 +277,13 @@ export class AudioService {
         this.tone(2637, 0.5, 'sine', 0.06, now + 0.18, 0.9);
         this.noiseBurst({ start: now + 0.12, duration: 0.25, gain: 0.05, type: 'highpass', freq: 6000 });
         break;
+      case 'levelUp': {
+        // Short ascending arpeggio sting for a level clear.
+        const notes = [523.25, 659.25, 783.99, 1046.5];
+        notes.forEach((freq, i) => this.tone(freq, 0.1, 'square', 0.08, now + i * 0.07, 1.02));
+        this.tone(1318.5, 0.22, 'sine', 0.08, now + 0.28, 1);
+        break;
+      }
       case 'miss':
         this.tone(220, 0.25, 'sawtooth', 0.14, now, 0.5);
         this.noiseBurst({ start: now, duration: 0.15, gain: 0.2, type: 'lowpass', freq: 200 });

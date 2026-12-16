@@ -34,6 +34,7 @@ import { ScoreEntry } from './models/score.types';
     <app-hand-detector
       #detector
       (gameOver)="onGameOver($event)"
+      (gameWon)="onGameWon()"
       (playGesture)="onHandPlay()"
       (playGestureProgress)="onGestureProgress($event)"
       (startError)="onHandStartError($event)"
@@ -147,6 +148,32 @@ export class AppComponent {
     this.popupShowScore = true;
     this.popupScore = finalScore;
     this.popupButtonText = 'Play Game';
+    this.gestureReady = true;
+    this.gestureProgress = 0;
+    this.detector?.armGestureStart().catch(() => {
+      this.gestureReady = false;
+      this.gestureProgress = 0;
+    });
+    this.showNameForm = false;
+    this.highlight = entry;
+    this.leaderboard = this.scores.top();
+    this.showNewPlayer = true;
+    this.showPopup = true;
+  }
+
+  /** Level 5 cleared: victory popup, fanfare, fireworks, and a leaderboard entry. */
+  onGameWon(): void {
+    const finalScore = this.detector?.score ?? 0;
+    const entry = this.scores.addScore(this.playerName || 'Player', finalScore);
+    this.audio.playVictory();
+    this.audio.speakWin();
+    this.fireworks?.launch();
+    this.popupError = undefined;
+    this.popupTitle = 'You Win!';
+    this.popupSubtitle = 'Hold an open palm over the target to replay from Level 1.';
+    this.popupShowScore = true;
+    this.popupScore = finalScore;
+    this.popupButtonText = 'Play Again';
     this.gestureReady = true;
     this.gestureProgress = 0;
     this.detector?.armGestureStart().catch(() => {

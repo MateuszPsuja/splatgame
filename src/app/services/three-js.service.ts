@@ -8,6 +8,58 @@ import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass';
 import { GammaCorrectionShader } from 'three/examples/jsm/shaders/GammaCorrectionShader';
 import { ParticlePools } from '../three/particle-pools';
 import { createSplatGeometry, createSplatMaterial } from '../three/splat-shader';
+import { LEVELS } from '../models/level.types';
+
+/** One target on the back wall: layered ring group + hit/motion/fade state. */
+interface TargetInstance {
+  group: THREE.Group;
+  ring: THREE.Mesh;
+  halo: THREE.Mesh;
+  bullseye: THREE.Mesh;
+  ringOriginalColor: THREE.Color;
+  ringBaseColor: THREE.Color;
+  centerX: number;
+  centerY: number;
+  outerRadius: number;
+  hitFlashProgress: number;
+  /** Sinusoidal drift; centerX/centerY follow the computed position. */
+  motion?: {
+    baseX: number;
+    baseY: number;
+    ampX: number;
+    ampY: number;
+    speedX: number;
+    speedY: number;
+    phaseX: number;
+    phaseY: number;
+  };
+  /** Blink on/off; hidden targets are skipped by hit testing. */
+  fade?: {
+    visible: boolean;
+    since: number; // performance.now() ms at the start of the current phase
+  };
+}
+
+/** Transient 3D letter flyby shown at the start of each level.
+ *  Each letter is a separate mesh that flies in from the camera side, settles
+ *  into its slot (staggered left to right), then flies back out toward the
+ *  camera while fading. Letters carry individual colors. */
+interface LevelIntro {
+  group: THREE.Group;
+  letters: {
+    mesh: THREE.Mesh;
+    material: THREE.MeshPhysicalMaterial;
+    delay: number; // ms before the fly-in starts
+    outDelay: number; // ms after the settle phase before the fly-out starts
+    spinX: number; // random tumble applied during the fly-out
+    spinY: number;
+  }[];
+  start: number; // performance.now() ms
+  letterDuration: number; // ms each letter takes to fly in
+  hold: number; // ms the settled text stays visible
+  outDuration: number; // ms each letter takes to fly out
+  total: number; // ms until the whole flyby disposes
+}
 
 interface VelocityTracker {
   positions: { x: number; y: number; z: number; time: number }[];
@@ -66,15 +118,7 @@ export class ThreeJsService implements OnDestroy {
   private splatGeometry?: THREE.PlaneGeometry;
   private impactRingGeometry?: THREE.RingGeometry;
   private pools?: ParticlePools;
-  private target?: THREE.Group;
-  private targetOuterRadius = 0;
-  private targetInnerRadius = 0;
-  private targetCenterX = 0;
-  private targetCenterY = 0;
-  private targetRing?: THREE.Mesh;
-  private targetRingOriginalColor?: THREE.Color;
-  private targetHalo?: THREE.Mesh;
-  private bullseyeDot?: THREE.Mesh;
+  private targets: TargetInstance[] = [];
   private floorGrid?: THREE.GridHelper;
 
   // Post-processing
@@ -96,8 +140,20 @@ export class ThreeJsService implements OnDestroy {
   private deformDecay = 0;
   private streak = 0;
   private readonly goldColor = new THREE.Color(0xffd24a);
-  private readonly ringBaseColor = new THREE.Color(0x33ff66);
+  private readonly flashColor = new THREE.Color(0x66ff88);
   private scratchColor = new THREE.Color();
+
+  // 3D letter flyby state
+  private font?: any; // parsed THREE.Font (untyped in @types/three 0.182)
+  private fontLoad?: Promise<any>;
+  private introToken = 0;
+  private intro?: LevelIntro;
+  private readonly INTRO_SIZE = 0.38; // letter glyph size (scene units)
+  private readonly INTRO_START_Z = 1.3; // letter offset toward the camera at launch/exit
+  private readonly INTRO_LETTER_DURATION = 700; // ms per letter fly-in
+  private readonly INTRO_STAGGER = 90; // ms between letter launches
+  private readonly INTRO_HOLD = 600; // ms the settled text stays visible
+  private readonly INTRO_OUT_DURATION = 600; // ms per letter fly-out
 
   // Ball trail
   private trail?: THREE.Points;
@@ -129,8 +185,7 @@ export class ThreeJsService implements OnDestroy {
   private moodTarget = 0; // 0 = normal, 1 = game over
   private moodCurrent = 0;
 
-  // Hit flash state
-  private hitFlashProgress = 0;
+  // Hit flash duration (per-target progress lives on TargetInstance)
   private readonly hitFlashDuration = 0.5; // seconds (approx, frame-based)
   private hitLight?: THREE.PointLight;
   private hitLightLife = 0;
@@ -246,8 +301,8 @@ export class ThreeJsService implements OnDestroy {
     // Create the red ball
     this.createBall(scene);
 
-    // Create the target on the back wall (after renderer & camera assigned)
-    this.createTarget();
+    // Create the target set for level 1 (after renderer & camera assigned)
+    this.setupLevel(1);
 
     // Shared impact resources + particle pools
     this.splatGeometry = createSplatGeometry();
@@ -470,25 +525,9 @@ export class ThreeJsService implements OnDestroy {
     this.floorGrid = floorGrid;
   }
 
-  /** Create a circular target on the back wall. Size ~1/4 of usable back-wall width. */
-  private createTarget(): void {
-    if (!this.scene) return;
-
-    // Remove existing target if present
-    if (this.target) {
-      this.scene.remove(this.target);
-      this.target.traverse((c) => {
-        if ((c as any).geometry) (c as any).geometry.dispose && (c as any).geometry.dispose();
-        if ((c as any).material instanceof THREE.Material) (c as any).material.dispose && (c as any).material.dispose();
-      });
-      this.target = undefined;
-    }
-
-    // Back wall available width (scene units) = 2 * SIDE_WALL_X
-    const backWidth = this.SIDE_WALL_X * 2;
-    // Make diameter two times bigger (user requested)
-    const diameter = backWidth * 0.5; // 1/2 of back wall width
-    const radius = diameter / 2;
+  /** Build one layered circular target (ring + halo + disc + bullseye + ticks) at (x, y). */
+  private buildTarget(radius: number, x: number, y: number): TargetInstance | undefined {
+    if (!this.scene) return undefined;
 
     // Create a group to contain ring + center
     const group = new THREE.Group();
@@ -517,7 +556,6 @@ export class ThreeJsService implements OnDestroy {
     const halo = new THREE.Mesh(haloGeom, haloMat);
     halo.position.z = -0.008;
     group.add(halo);
-    this.targetHalo = halo;
 
     const discGeom = new THREE.CircleGeometry(innerRadius * 0.82, 64);
     const discMat = new THREE.MeshBasicMaterial({ color: 0x142a39, transparent: true, opacity: 0.78, side: THREE.DoubleSide });
@@ -531,13 +569,11 @@ export class ThreeJsService implements OnDestroy {
     const bullseye = new THREE.Mesh(bullGeom, bullMat);
     bullseye.position.z = 0.006;
     group.add(bullseye);
-    this.bullseyeDot = bullseye;
 
     const ringMat = new THREE.MeshBasicMaterial({ color: 0x33ff66, transparent: true, opacity: 0.95, side: THREE.DoubleSide });
     const ring = new THREE.Mesh(ringGeom, ringMat);
     group.add(ring);
-    this.targetRing = ring;
-    this.targetRingOriginalColor = (ring.material as THREE.MeshBasicMaterial).color.clone();
+    const ringOriginalColor = (ring.material as THREE.MeshBasicMaterial).color.clone();
 
     for (let i = 0; i < 12; i++) {
       const angle = (i / 12) * Math.PI * 2;
@@ -551,20 +587,278 @@ export class ThreeJsService implements OnDestroy {
       group.add(tick);
     }
 
-    // Position group on back wall center
-    group.position.set(0, 0, this.BACK_WALL_Z + 0.01);
+    // Position group on the back wall
+    group.position.set(x, y, this.BACK_WALL_Z + 0.01);
     group.rotation.set(0, 0, 0);
 
     // Slightly increase renderOrder to ensure visibility over wall texture
     group.traverse((c) => { if ((c as any).renderOrder !== undefined) (c as any).renderOrder = 10; });
 
     this.scene.add(group);
-    this.target = group;
-    // store geometry values for hit testing
-    this.targetOuterRadius = outerRadius;
-    this.targetInnerRadius = innerRadius;
-    this.targetCenterX = 0;
-    this.targetCenterY = 0;
+    return {
+      group,
+      ring,
+      halo,
+      bullseye,
+      ringOriginalColor,
+      ringBaseColor: ringOriginalColor.clone(),
+      centerX: x,
+      centerY: y,
+      outerRadius,
+      hitFlashProgress: 0,
+    };
+  }
+
+  /** Slow sinusoidal drift parameters for a target based at (baseX, baseY). */
+  private makeMotion(baseX: number, baseY: number): TargetInstance['motion'] {
+    return {
+      baseX,
+      baseY,
+      ampX: 0.6,
+      ampY: 0.3,
+      speedX: 0.25,
+      speedY: 0.18,
+      phaseX: Math.random() * Math.PI * 2,
+      phaseY: Math.random() * Math.PI * 2,
+    };
+  }
+
+  /** Random back-wall spot that keeps a radius-sized target fully inside the walls. */
+  private randomFadeSpot(radius: number): { x: number; y: number } {
+    const maxX = Math.max(0, Math.min(1.5, this.SIDE_WALL_X - radius - 0.15));
+    const maxY = Math.max(0, Math.min(0.7, this.TOP_WALL_Y - radius - 0.2));
+    return { x: (Math.random() * 2 - 1) * maxX, y: (Math.random() * 2 - 1) * maxY };
+  }
+
+  /** Rebuild the target set for a level. Called on level start and round start. */
+  setupLevel(levelId: number): void {
+    if (!this.scene) return;
+    this.disposeTargets();
+
+    const def = LEVELS.find((l) => l.id === levelId) ?? LEVELS[0];
+    // Back wall available width (scene units) = 2 * SIDE_WALL_X
+    const backWidth = this.SIDE_WALL_X * 2;
+    const level1Radius = (backWidth * 0.5) / 2; // 1/2 of back wall width
+    const smallRadius = level1Radius * 0.55;
+
+    const add = (radius: number, x: number, y: number, motion?: TargetInstance['motion'], fade?: TargetInstance['fade']): void => {
+      const t = this.buildTarget(radius, x, y);
+      if (!t) return;
+      if (motion) t.motion = motion;
+      if (fade) t.fade = fade;
+      this.targets.push(t);
+    };
+
+    if (def.id === 1) {
+      add(level1Radius, 0, 0);
+      return;
+    }
+
+    if (def.id === 2) {
+      add(smallRadius, -1.35, 0);
+      add(smallRadius, 1.35, 0);
+      return;
+    }
+
+    if (def.id === 3) {
+      add(smallRadius, -1.35, 0, this.makeMotion(-1.35, 0));
+      add(smallRadius, 1.35, 0, this.makeMotion(1.35, 0));
+      return;
+    }
+
+    if (def.id === 4) {
+      // All fading targets share one phase clock: they appear together,
+      // vanish together, then reappear at new random spots.
+      const since = performance.now();
+      for (let i = 0; i < 3; i++) {
+        const spot = this.randomFadeSpot(smallRadius);
+        add(smallRadius, spot.x, spot.y, undefined, { visible: true, since });
+      }
+      return;
+    }
+
+    // Level 5: 2 slowly moving targets + 1 fading target.
+    add(smallRadius, -1.35, 0, this.makeMotion(-1.35, 0));
+    add(smallRadius, 1.35, 0, this.makeMotion(1.35, 0));
+    const spot = this.randomFadeSpot(smallRadius);
+    add(smallRadius, spot.x, spot.y, undefined, { visible: true, since: performance.now() });
+  }
+
+  /** Remove every target group and release its geometries/materials. */
+  private disposeTargets(): void {
+    for (const t of this.targets) {
+      if (t.group.parent) t.group.parent.remove(t.group);
+      t.group.traverse((c) => {
+        if ((c as any).geometry) (c as any).geometry.dispose && (c as any).geometry.dispose();
+        if ((c as any).material instanceof THREE.Material) (c as any).material.dispose && (c as any).material.dispose();
+      });
+    }
+    this.targets = [];
+  }
+
+  /**
+   * Kick off the "Level N" 3D-letter flyby. The font loads lazily once; a load
+   * failure degrades to speech-only and never blocks the round.
+   */
+  startLevelIntro(text: string): void {
+    const token = ++this.introToken;
+    this.disposeIntro();
+    if (!this.scene) return;
+    this.loadIntroFont()
+      .then((font) => {
+        if (token !== this.introToken || !this.scene) return;
+        this.buildIntro(text, font);
+      })
+      .catch(() => {
+        // Font unavailable: intro degrades to speech-only.
+      });
+  }
+
+  private loadIntroFont(): Promise<any> {
+    if (this.font) return Promise.resolve(this.font);
+    if (!this.fontLoad) {
+      this.fontLoad = fetch('assets/fonts/helvetiker_bold.typeface.json')
+        .then((res) => {
+          if (!res.ok) throw new Error(`Font asset ${res.status}`);
+          return res.json();
+        })
+        .then((json) => {
+          // three@0.128 core exposes FontLoader/TextGeometry untyped in @types/three.
+          const loader = new (THREE as any).FontLoader();
+          this.font = loader.parse(json);
+          return this.font;
+        })
+        .catch((err) => {
+          this.fontLoad = undefined; // allow a retry on the next level
+          throw err;
+        });
+    }
+    return this.fontLoad;
+  }
+
+  private buildIntro(text: string, font: any): void {
+    if (!this.scene) return;
+
+    // One geometry + material per letter so each can fly in from the camera
+    // side on its own stagger and carry its own color. Spaces only consume
+    // horizontal room.
+    const letterSpacing = 0.07;
+    const spaceWidth = 0.24;
+    const parts: { geometry: any; width: number }[] = [];
+    let cursor = 0;
+    for (const char of text) {
+      if (char === ' ') {
+        cursor += spaceWidth;
+        continue;
+      }
+      const geometry = new (THREE as any).TextGeometry(char, {
+        font,
+        size: this.INTRO_SIZE,
+        height: this.INTRO_SIZE * 0.22,
+        curveSegments: 6,
+        bevelEnabled: false,
+      });
+      geometry.computeBoundingBox();
+      const box = geometry.boundingBox as THREE.Box3 | null;
+      const width = box ? Math.max(0.04, box.max.x - box.min.x) : 0.2;
+      // Center the glyph vertically on the text baseline so mixed-height
+      // letters (e.g. 'l' vs 'e') sit on one line.
+      if (box) geometry.translate(0, -(box.max.y + box.min.y) / 2, 0);
+      parts.push({ geometry, width });
+      cursor += width + letterSpacing;
+    }
+
+    const totalWidth = Math.max(0, cursor - letterSpacing);
+    const group = new THREE.Group();
+    const letters: LevelIntro['letters'] = [];
+    const count = Math.max(1, parts.length);
+    let x = -totalWidth / 2;
+    parts.forEach((part, i) => {
+      // Rainbow sweep across the letters, saturated and bright.
+      const color = new THREE.Color().setHSL((i / count) * 0.85, 0.95, 0.62);
+      const material = new THREE.MeshPhysicalMaterial({
+        color,
+        metalness: 0.12,
+        roughness: 0.23,
+        clearcoat: 0.72,
+        clearcoatRoughness: 0.18,
+        emissive: color.clone(),
+        emissiveIntensity: 0.6,
+        transparent: true,
+        opacity: 1,
+      });
+      const mesh = new THREE.Mesh(part.geometry, material);
+      // Start offset toward the camera; updateIntro() eases it back to z=0.
+      mesh.position.set(x, 0, this.INTRO_START_Z);
+      x += part.width + letterSpacing;
+      group.add(mesh);
+      letters.push({
+        mesh,
+        material,
+        delay: i * this.INTRO_STAGGER,
+        // Fly-out sweeps right to left for a wave effect.
+        outDelay: (parts.length - 1 - i) * this.INTRO_STAGGER,
+        spinX: (Math.random() - 0.5) * 1.4,
+        spinY: (Math.random() - 0.5) * 1.4,
+      });
+    });
+    group.position.set(0, 0.4, 1.2);
+    this.scene.add(group);
+
+    const lastInDelay = Math.max(0, parts.length - 1) * this.INTRO_STAGGER;
+    const total = lastInDelay + this.INTRO_LETTER_DURATION + this.INTRO_HOLD + lastInDelay + this.INTRO_OUT_DURATION;
+    this.intro = {
+      group,
+      letters,
+      start: performance.now(),
+      letterDuration: this.INTRO_LETTER_DURATION,
+      hold: this.INTRO_HOLD,
+      outDuration: this.INTRO_OUT_DURATION,
+      total,
+    };
+  }
+
+  /** Animate the flyby: letters fly in from the camera side, settle, then
+   *  fly back out toward the camera with a tumble while fading. */
+  private updateIntro(): void {
+    const intro = this.intro;
+    if (!intro) return;
+    const elapsed = performance.now() - intro.start;
+    const outBase = intro.letterDuration + intro.hold;
+    for (const letter of intro.letters) {
+      const inP = Math.min(1, Math.max(0, (elapsed - letter.delay) / intro.letterDuration));
+      const inEase = 1 - Math.pow(1 - inP, 3); // ease-out
+      let z = this.INTRO_START_Z * (1 - inEase);
+      let rx = (1 - inEase) * 0.35;
+      let ry = (1 - inEase) * -0.25;
+      let opacity = inP; // letters fade in as they approach
+
+      const outP = Math.min(1, Math.max(0, (elapsed - outBase - letter.outDelay) / intro.outDuration));
+      if (outP > 0) {
+        const outEase = outP * outP; // ease-in: accelerate away
+        z = this.INTRO_START_Z * outEase;
+        rx = letter.spinX * outEase;
+        ry = letter.spinY * outEase;
+        opacity = 1 - outEase;
+      }
+
+      letter.mesh.position.z = z;
+      letter.mesh.rotation.x = rx;
+      letter.mesh.rotation.y = ry;
+      letter.material.opacity = opacity;
+    }
+    if (elapsed >= intro.total) this.disposeIntro();
+  }
+
+  private disposeIntro(): void {
+    const intro = this.intro;
+    if (!intro) return;
+    if (intro.group.parent) intro.group.parent.remove(intro.group);
+    for (const letter of intro.letters) {
+      letter.mesh.geometry.dispose();
+      letter.material.dispose();
+    }
+    this.intro = undefined;
   }
 
   private createBall(scene: THREE.Scene, color?: number): void {
@@ -728,25 +1022,70 @@ export class ThreeJsService implements OnDestroy {
     this.updateTrail();
     this.updateDust();
     this.updateMood();
+    this.updateIntro();
 
     const now = performance.now();
-
-    if (this.target) {
-      this.target.rotation.z += 0.0025;
-      if (this.targetHalo) {
-        const haloMat = this.targetHalo.material as THREE.MeshBasicMaterial;
-        haloMat.opacity = 0.06 + ((Math.sin(now * 0.003) + 1) * 0.025);
-      }
-      if (this.bullseyeDot) {
-        const pulse = 1 + Math.sin(now * 0.004) * 0.02;
-        this.bullseyeDot.scale.set(pulse, pulse, 1);
-      }
-    }
+    const nowSec = now * 0.001;
 
     // Streak-driven target ring color: lerp toward gold at streak >= 3.
-    if (this.targetRing && this.targetRingOriginalColor) {
-      const streakFactor = this.streak >= 3 ? Math.min((this.streak - 2) / 4, 1) : 0;
-      this.ringBaseColor.copy(this.targetRingOriginalColor).lerp(this.goldColor, streakFactor);
+    const streakFactor = this.streak >= 3 ? Math.min((this.streak - 2) / 4, 1) : 0;
+
+    for (const t of this.targets) {
+      t.group.rotation.z += 0.0025;
+      const haloMat = t.halo.material as THREE.MeshBasicMaterial;
+      haloMat.opacity = 0.06 + ((Math.sin(now * 0.003) + 1) * 0.025);
+      const pulse = 1 + Math.sin(now * 0.004) * 0.02;
+      t.bullseye.scale.set(pulse, pulse, 1);
+
+      // Drift motion: slow sinusoidal movement clamped to the back wall.
+      if (t.motion) {
+        const m = t.motion;
+        const maxX = Math.max(0, Math.min(1.9, this.SIDE_WALL_X - t.outerRadius - 0.1));
+        const maxY = Math.max(0, Math.min(0.9, this.TOP_WALL_Y - t.outerRadius - 0.2));
+        const nx = m.baseX + Math.sin(nowSec * m.speedX + m.phaseX) * m.ampX;
+        const ny = m.baseY + Math.sin(nowSec * m.speedY + m.phaseY) * m.ampY;
+        t.centerX = Math.max(-maxX, Math.min(maxX, nx));
+        t.centerY = Math.max(-maxY, Math.min(maxY, ny));
+        t.group.position.x = t.centerX;
+        t.group.position.y = t.centerY;
+      }
+
+      // Fade blink: ~3.5s shown, ~1.2s hidden, new random spot on reappearance.
+      if (t.fade) {
+        if (t.fade.visible && now - t.fade.since >= 3500) {
+          t.fade.visible = false;
+          t.fade.since = now;
+          t.group.visible = false;
+        } else if (!t.fade.visible && now - t.fade.since >= 1200) {
+          t.fade.visible = true;
+          t.fade.since = now;
+          const spot = this.randomFadeSpot(t.outerRadius);
+          t.centerX = spot.x;
+          t.centerY = spot.y;
+          t.group.position.set(spot.x, spot.y, this.BACK_WALL_Z + 0.01);
+          t.group.visible = true;
+        }
+      }
+
+      // Ring tint: streak gold lerp, then the per-target hit flash on top.
+      t.ringBaseColor.copy(t.ringOriginalColor).lerp(this.goldColor, streakFactor);
+      const ringMat = t.ring.material as THREE.MeshBasicMaterial;
+      if (t.hitFlashProgress > 0) {
+        const ft = t.hitFlashProgress / this.hitFlashDuration; // 1 -> start, 0 -> end
+        const ease = Math.pow(ft, 0.4);
+        const scale = 1 + 0.6 * ease;
+        t.ring.scale.set(scale, scale, 1);
+        ringMat.color.copy(t.ringBaseColor.clone().lerp(this.flashColor, 0.9 * ease));
+        t.hitFlashProgress -= 0.04;
+        if (t.hitFlashProgress <= 0) {
+          t.hitFlashProgress = 0;
+          t.ring.scale.set(1, 1, 1);
+          ringMat.color.copy(t.ringBaseColor);
+        }
+      } else {
+        // Keep the ring at its streak-tinted base color when not flashing.
+        ringMat.color.copy(t.ringBaseColor);
+      }
     }
 
     // Floor-grid opacity pulse tied to the streak (0.38 -> ~0.6).
@@ -780,37 +1119,6 @@ export class ThreeJsService implements OnDestroy {
     }
 
     this.applyBallDeform();
-
-    // Update hit flash animation (ring scale + light falloff) even when ball isn't flying
-    if (this.hitFlashProgress > 0) {
-      const t = this.hitFlashProgress / this.hitFlashDuration; // 1 -> start, 0 -> end
-      const ease = Math.pow(t, 0.4);
-      if (this.targetRing) {
-        const scale = 1 + 0.6 * ease;
-        this.targetRing.scale.set(scale, scale, 1);
-        const mat = this.targetRing.material as THREE.MeshBasicMaterial;
-        const flashCol = this.ringBaseColor.clone().lerp(new THREE.Color(0x66ff88), 0.9 * ease);
-        mat.color.copy(flashCol);
-      }
-
-      if (this.hitLight) {
-        this.hitLight.intensity = 4 * ease;
-      }
-
-      this.hitFlashProgress -= 0.04;
-      if (this.hitFlashProgress <= 0) {
-        this.hitFlashProgress = 0;
-        if (this.targetRing) {
-          this.targetRing.scale.set(1, 1, 1);
-          const mat = this.targetRing.material as THREE.MeshBasicMaterial;
-          mat.color.copy(this.ringBaseColor);
-        }
-      }
-    } else if (this.targetRing) {
-      // Keep the ring at its streak-tinted base color when not flashing.
-      const mat = this.targetRing.material as THREE.MeshBasicMaterial;
-      mat.color.copy(this.ringBaseColor);
-    }
 
     // Update point light fade
     if (this.hitLight) {
@@ -861,27 +1169,32 @@ export class ThreeJsService implements OnDestroy {
 
     // Back wall collision (Z negative direction) - Create splat and dissolve ball
     if (pos.z - radius <= this.BACK_WALL_Z && !this.ballDissolving) {
-      // Check if impact hits target ring, and whether it is a bullseye.
-      let hitTarget = false;
-      let bullseye = false;
+      // Check if impact hits any active target ring, and whether it is a bullseye.
+      let hitInstance: TargetInstance | undefined;
+      let bestDist = Infinity;
       try {
-        const dx = pos.x - this.targetCenterX;
-        const dy = pos.y - this.targetCenterY;
-        const dist = Math.sqrt(dx * dx + dy * dy);
-        if (this.targetOuterRadius > 0) {
+        for (const t of this.targets) {
+          if (t.fade && !t.fade.visible) continue;
+          const dx = pos.x - t.centerX;
+          const dy = pos.y - t.centerY;
+          const dist = Math.sqrt(dx * dx + dy * dy);
           // Consider a hit if impact is inside the outer radius (inside the circle).
-          const eps = Math.max(0.05, this.targetOuterRadius * 0.05);
-          hitTarget = dist <= this.targetOuterRadius + eps;
-          bullseye = hitTarget && dist <= this.targetOuterRadius * 0.3;
+          const eps = Math.max(0.05, t.outerRadius * 0.05);
+          if (dist <= t.outerRadius + eps && dist < bestDist) {
+            bestDist = dist;
+            hitInstance = t;
+          }
         }
       } catch (e) {
-        hitTarget = false;
+        hitInstance = undefined;
       }
+      const hitTarget = !!hitInstance;
+      const bullseye = hitTarget && !!hitInstance && bestDist <= hitInstance.outerRadius * 0.3;
 
       const miss = !hitTarget;
       this.createSplat(pos.x, pos.y, this.currentBallColor, miss, bullseye);
 
-      if (hitTarget) {
+      if (hitTarget && hitInstance) {
         // Screen-space coords for the DOM score popup (listener fills in the text).
         const screen = this.projectToScreen(pos.x, pos.y, this.BACK_WALL_Z);
         this.targetHit$.next({ bullseye });
@@ -891,8 +1204,9 @@ export class ThreeJsService implements OnDestroy {
         this.trauma = Math.min(1, this.trauma + (bullseye ? 0.45 : 0.2));
         if (bullseye) this.triggerHitStop();
 
-        // Trigger visual hit flash: scale the ring briefly and spawn a point light
-        this.hitFlashProgress = this.hitFlashDuration;
+        // Trigger visual hit flash on the struck target: scale the ring briefly
+        // and spawn a point light.
+        hitInstance.hitFlashProgress = this.hitFlashDuration;
         if (this.scene) {
           if (this.hitLight) {
             this.scene.remove(this.hitLight);
@@ -1482,18 +1796,10 @@ export class ThreeJsService implements OnDestroy {
     this.impactRingGeometry?.dispose();
     this.impactRingGeometry = undefined;
 
-    // Remove target if present
-    if (this.target && this.scene) {
-      this.scene.remove(this.target);
-      this.target.traverse((c) => {
-        if ((c as any).geometry) (c as any).geometry.dispose && (c as any).geometry.dispose();
-        if ((c as any).material instanceof THREE.Material) (c as any).material.dispose && (c as any).material.dispose();
-      });
-      this.target = undefined;
-    }
-    this.targetRing = undefined;
-    this.targetHalo = undefined;
-    this.bullseyeDot = undefined;
+    // Remove target set + level intro text
+    this.disposeTargets();
+    this.introToken++;
+    this.disposeIntro();
     this.floorGrid = undefined;
 
     this.renderer?.dispose();

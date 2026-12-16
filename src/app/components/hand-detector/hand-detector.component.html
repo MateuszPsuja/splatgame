@@ -14,6 +14,12 @@
           <span class="score-label">Score</span>
           <span class="score-value">{{ score | number:'2.0-0' }}</span>
         </div>
+        <div class="score-item" aria-label="Level progress">
+          <span class="score-label">Level {{ level }}</span>
+          <div class="level-pips">
+            <span *ngFor="let pip of levelPips; let i = index" class="level-pip" [class.level-pip--filled]="pip"></span>
+          </div>
+        </div>
         <div class="lives-item" aria-label="Lives remaining">
           <span class="score-label">Paint left</span>
           <div class="life-drops">

@@ -7,6 +7,7 @@ import { HandVisualizationService } from '../../services/hand-visualization.serv
 import { ScorePopup, ThreeJsService } from '../../services/three-js.service';
 import { AudioService } from '../../services/audio.service';
 import { FrameMetrics, HandDetectionResult } from '../../models/hand-detection.types';
+import { LEVELS } from '../../models/level.types';
 
 /** A transient "+N ×M" DOM popup anchored to an impact's screen position. */
 interface PopupItem {
@@ -41,6 +42,15 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
   score = 0;
   // Start misses as a countdown from 5
   misses = 5;
+  // Level progression: 3 hits on any target pass a level; misses reset per level.
+  level = 1;
+  levelHits = 0;
+
+  /** Dots showing hits landed toward the current level's pass threshold. */
+  get levelPips(): boolean[] {
+    const needed = LEVELS.find((l) => l.id === this.level)?.hitsToPass ?? 3;
+    return Array.from({ length: needed }, (_, i) => i < this.levelHits);
+  }
 
   // Combo / streak state (consecutive hits drive the score multiplier)
   streak = 0;
@@ -59,6 +69,7 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
   private lowFpsStart = 0;
 
   @Output() gameOver = new EventEmitter<number>();
+  @Output() gameWon = new EventEmitter<void>();
   @Output() playGesture = new EventEmitter<void>();
   @Output() playGestureProgress = new EventEmitter<number>();
   @Output() startError = new EventEmitter<string>();
@@ -128,6 +139,7 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
         } else {
           this.audio.playHit(this.streak);
         }
+        this.advanceLevelIfNeeded();
       });
     });
     // Score popup: anchored DOM "+N ×M" at the impact's projected screen position.
@@ -216,6 +228,8 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
     this.playGestureProgress.emit(0);
     this.score = 0;
     this.misses = 5;
+    this.level = 1;
+    this.levelHits = 0;
     this.streak = 0;
     this.multiplier = 1;
     this.popups.set([]);
@@ -227,7 +241,34 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
     this.threeJs.setStreak(0);
     this.threeJs.setGameOverMood(false);
     this.threeJs.clearSplats();
+    this.threeJs.setupLevel(1);
     this.threeJs.resetBall();
+    // Decorative, non-blocking intro: play continues immediately.
+    this.threeJs.startLevelIntro(LEVELS[0].label);
+    this.audio.speakLevel(1);
+  }
+
+  /** Level-clear check after each hit: 3 hits pass a level; level 5 clears the run. */
+  private advanceLevelIfNeeded(): void {
+    if (!this.roundActive) return;
+    this.levelHits += 1;
+    const def = LEVELS.find((l) => l.id === this.level);
+    if (this.levelHits < (def?.hitsToPass ?? 3)) return;
+
+    if (this.level < LEVELS.length) {
+      this.level += 1;
+      this.levelHits = 0;
+      this.misses = 5; // fresh miss budget per level
+      const next = LEVELS.find((l) => l.id === this.level) ?? LEVELS[LEVELS.length - 1];
+      this.threeJs.setupLevel(next.id);
+      this.threeJs.resetBall();
+      this.threeJs.startLevelIntro(next.label);
+      this.audio.playLevelUp();
+      this.audio.speakLevel(next.id);
+    } else {
+      this.endRound();
+      this.gameWon.emit();
+    }
   }
 
   endRound(): void {
@@ -324,6 +365,8 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
     this.stop();
     this.score = 0;
     this.misses = 5;
+    this.level = 1;
+    this.levelHits = 0;
     this.threeJs.resetBall();
   }
 

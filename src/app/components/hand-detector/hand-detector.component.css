@@ -185,6 +185,10 @@
 .life-drop { width: 10px; height: 13px; display: inline-block; background: #ff4e78; border-radius: 80% 15% 80% 80%; transform: rotate(-45deg); box-shadow: 0 0 9px rgba(255, 78, 120, 0.66); transition: .25s ease; }
 .life-drop--empty { background: #343a54; box-shadow: none; opacity: .55; }
 
+.level-pips { display: flex; justify-content: flex-end; gap: 5px; margin-top: 4px; }
+.level-pip { width: 8px; height: 8px; display: inline-block; border-radius: 50%; background: #343a54; box-shadow: none; opacity: .55; transition: .25s ease; }
+.level-pip--filled { background: #55f7de; box-shadow: 0 0 8px rgba(85, 247, 222, 0.66); opacity: 1; }
+
 @media (max-width: 600px) {
   .scene-shell {
     border-radius: 8px;
