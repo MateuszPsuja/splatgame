@@ -19,7 +19,7 @@
         />
       </label>
     </form>
-    <div class="gesture-target" *ngIf="gestureReady && !showScore" [style.--progress]="gestureProgress + '%'" aria-live="polite">
+    <div class="gesture-target" *ngIf="gestureReady" [style.--progress]="gestureProgress + '%'" aria-live="polite">
       <div class="gesture-target__ring"><span>✋</span></div>
       <span>HOLD OPEN PALM HERE</span>
       <small>{{ gestureProgress }}% armed</small>

@@ -143,12 +143,16 @@ export class AppComponent {
     }
     this.popupError = undefined;
     this.popupTitle = 'Game Over';
-    this.popupSubtitle = undefined;
+    this.popupSubtitle = 'Hold an open palm over the target to play again.';
     this.popupShowScore = true;
     this.popupScore = finalScore;
     this.popupButtonText = 'Play Game';
-    this.gestureReady = false;
+    this.gestureReady = true;
     this.gestureProgress = 0;
+    this.detector?.armGestureStart().catch(() => {
+      this.gestureReady = false;
+      this.gestureProgress = 0;
+    });
     this.showNameForm = false;
     this.highlight = entry;
     this.leaderboard = this.scores.top();
@@ -157,6 +161,7 @@ export class AppComponent {
   }
 
   onNewPlayer(): void {
+    this.detector?.disarmGestureStart();
     this.popupTitle = 'Ready to Play?';
     this.popupSubtitle = 'Enable the camera once, then start every round with your hand.';
     this.popupShowScore = false;

@@ -70,8 +70,10 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
   showRightColumn = true; // keep right column rendered but collapsed
   private previewingStartGesture = false;
   private startGestureBeganAt: number | null = null;
+  private startGestureArmedAt = 0;
   private lastStartGestureProgress = -1;
   private readonly START_GESTURE_HOLD_MS = 850;
+  private readonly START_GESTURE_GRACE_MS = 1500;
   private lastCameraError?: string;
   private lastMediapipeError?: string;
   private frameCount = 0;
@@ -176,9 +178,18 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
   async armGestureStart(): Promise<void> {
     this.previewingStartGesture = true;
     this.startGestureBeganAt = null;
+    this.startGestureArmedAt = performance.now();
     this.lastStartGestureProgress = -1;
     this.playGestureProgress.emit(0);
     if (!this.running) await this.prepareTracking();
+  }
+
+  /** Clears a start-gesture preview without starting a round (e.g. returning to the name form). */
+  disarmGestureStart(): void {
+    this.previewingStartGesture = false;
+    this.startGestureBeganAt = null;
+    this.startGestureArmedAt = 0;
+    this.playGestureProgress.emit(0);
   }
 
   /** Switch an already-running camera preview into the playable round. */
@@ -187,6 +198,7 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
     this.roundActive = true;
     this.previewingStartGesture = false;
     this.startGestureBeganAt = null;
+    this.startGestureArmedAt = 0;
     this.playGestureProgress.emit(0);
     this.score = 0;
     this.misses = 5;
@@ -206,6 +218,7 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
     this.roundActive = false;
     this.previewingStartGesture = false;
     this.startGestureBeganAt = null;
+    this.startGestureArmedAt = 0;
     this.playGestureProgress.emit(0);
     this.threeJs.resetBall();
   }
@@ -272,6 +285,7 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
     this.running = false;
     this.previewingStartGesture = false;
     this.startGestureBeganAt = null;
+    this.startGestureArmedAt = 0;
     this.audio.stopMusic();
     this.audio.cancelSpeech();
     this.camera.stop();
@@ -401,6 +415,15 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
 
   private updateStartGesture(hand: HandDetectionResult | undefined, now: number): void {
     if (!this.previewingStartGesture) return;
+
+    // Grace period after arming so a hand already raised doesn't restart instantly.
+    if (now - this.startGestureArmedAt < this.START_GESTURE_GRACE_MS) {
+      if (this.lastStartGestureProgress !== 0) {
+        this.lastStartGestureProgress = 0;
+        this.emitInZone(() => this.playGestureProgress.emit(0));
+      }
+      return;
+    }
 
     // Mirrors the centred Play target: open palm, held deliberately in the middle of the scene.
     const palmInPlayZone = hand?.gesture === 'OPEN'
