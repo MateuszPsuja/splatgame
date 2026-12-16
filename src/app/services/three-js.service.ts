@@ -116,8 +116,16 @@ export class ThreeJsService implements OnDestroy {
   private readonly DUST_COUNT = 250;
 
   // Game-over mood (fog/background tint)
-  private readonly moodColor = new THREE.Color(0x070a14);
-  private readonly gameOverColor = new THREE.Color(0x2a0a10);
+  private readonly moodColor = ThreeJsService.toLinearColor(0x070a14);
+  private readonly gameOverColor = ThreeJsService.toLinearColor(0x2a0a10);
+
+  // outputEncoding=sRGB re-encodes colors on output, so dark hex tints must be
+  // stored pre-inverted (linear) to render as the intended deep navy.
+  private static toLinearColor(hex: number): THREE.Color {
+    const c = new THREE.Color(hex);
+    const lin = (v: number): number => (v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4));
+    return new THREE.Color(lin(c.r), lin(c.g), lin(c.b));
+  }
   private moodTarget = 0; // 0 = normal, 1 = game over
   private moodCurrent = 0;
 
@@ -180,7 +188,7 @@ export class ThreeJsService implements OnDestroy {
   private readonly FRONT_WALL_Z = 4.5; // Z position of front wall
   private readonly SIDE_WALL_X = 2.8; // X boundary
   private readonly TOP_WALL_Y = 2.0; // Y top boundary
-  private readonly BOTTOM_WALL_Y = -2.0; // Y bottom boundary
+  private readonly BOTTOM_WALL_Y = -5.0; // Y bottom boundary
   private readonly BALL_RADIUS = 0.3; // Smaller ball
 
   constructor(private readonly zone: NgZone) {}
@@ -207,8 +215,9 @@ export class ThreeJsService implements OnDestroy {
     (renderer as any).outputEncoding = (THREE as any).sRGBEncoding;
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x070a14);
+    scene.background = ThreeJsService.toLinearColor(0x070a14);
     scene.fog = new THREE.FogExp2(0x070a14, 0.055);
+    scene.fog.color = ThreeJsService.toLinearColor(0x070a14);
       // Make scene available to helper methods before further setup
       this.scene = scene;
 
@@ -435,36 +444,25 @@ export class ThreeJsService implements OnDestroy {
   }
 
   private createRoom(scene: THREE.Scene): void {
-    const size = 10;
+    // Room box and floor grid are unified: the grid's outer square is exactly
+    // the box's bottom square, and the box rises to y=5 for a tall room. The
+    // camera looks through y=0, keeping the target centered on screen.
+    const width = 10;
+    const floorY = this.BOTTOM_WALL_Y - 0.03;
+    const topY = 5;
+    const height = topY - floorY;
+    const midY = (topY + floorY) / 2;
 
-    // Cube geometry with inside-facing normals
-    const geometry = new THREE.BoxGeometry(size, size, size);
-
-    // Create materials for each face with grid pattern
-    const materials = [
-      this.createWallMaterial(0x1a2744), // right - dark blue
-      this.createWallMaterial(0x1a2744), // left
-      this.createWallMaterial(0x0f1a2e), // top - darker
-      this.createWallMaterial(0x0a1220), // bottom - darkest
-      this.createWallMaterial(0x1e3a5f), // front - lighter blue
-      this.createWallMaterial(0x1e3a5f), // back
-    ];
-
-    const cube = new THREE.Mesh(geometry, materials);
-    cube.geometry.scale(-1, 1, 1); // Flip normals to render inside
-    scene.add(cube);
-
-    this.cube = cube;
-
-    // Add edge lines for the room
-    const edges = new THREE.EdgesGeometry(new THREE.BoxGeometry(size - 0.01, size - 0.01, size - 0.01));
-    const lineMaterial = new THREE.LineBasicMaterial({ color: 0x5eead4, opacity: 0.3, transparent: true });
+    // Add edge lines for the room (same extents as the floor grid)
+    const edges = new THREE.EdgesGeometry(new THREE.BoxGeometry(width, height, width));
+    const lineMaterial = new THREE.LineBasicMaterial({ color: 0x5eead4, opacity: 0.12, transparent: true });
     const wireframe = new THREE.LineSegments(edges, lineMaterial);
+    wireframe.position.y = midY;
     scene.add(wireframe);
 
     // The play-space floor gives throws a sense of depth without adding heavy textures.
-    const floorGrid = new THREE.GridHelper(8, 20, 0x245f76, 0x14253a);
-    floorGrid.position.set(0, this.BOTTOM_WALL_Y - 0.03, -0.2);
+    const floorGrid = new THREE.GridHelper(width, 20, 0x1c4258, 0x1c4258);
+    floorGrid.position.set(0, floorY, 0);
     const gridMaterial = floorGrid.material as THREE.LineBasicMaterial;
     gridMaterial.transparent = true;
     gridMaterial.opacity = 0.38;
@@ -567,25 +565,6 @@ export class ThreeJsService implements OnDestroy {
     this.targetInnerRadius = innerRadius;
     this.targetCenterX = 0;
     this.targetCenterY = 0;
-  }
-
-  private createWallMaterial(color: number): THREE.MeshStandardMaterial {
-    return new THREE.MeshStandardMaterial({
-      color,
-      // three@0.128 culls the mirrored room geometry entirely with BackSide
-      // (scale(-1,1,1) flips apparent winding); DoubleSide keeps the inside
-      // faces visible with the inward normals the mirror produces.
-      side: THREE.DoubleSide,
-      metalness: 0.1,
-      roughness: 0.8,
-      // Ghost shell: additive blending keeps unlit wall areas see-through while
-      // the lit glow pools add over the background. Low opacity keeps the box
-      // barely visible; opacity scales the glow contribution.
-      transparent: true,
-      blending: THREE.AdditiveBlending,
-      opacity: 0.12,
-      depthWrite: false,
-    });
   }
 
   private createBall(scene: THREE.Scene, color?: number): void {
