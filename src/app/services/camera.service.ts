@@ -16,6 +16,10 @@ export class CameraService {
   private mirrorCanvas: HTMLCanvasElement | null = null;
   private mirrorCtx: CanvasRenderingContext2D | null = null;
 
+  /** Detection width cap: MediaPipe inference runs on this canvas, not the full camera frame.
+   *  Landmarks are normalized (0..1), so downstream coordinate math is unaffected. */
+  private static readonly DETECT_WIDTH = 640;
+
   constructor(private readonly zone: NgZone) {}
 
   async start(video: HTMLVideoElement): Promise<void> {
@@ -46,7 +50,7 @@ export class CameraService {
     }
   }
 
-  /** Get mirrored frame for detection */
+  /** Get mirrored frame for detection (downscaled to DETECT_WIDTH to keep inference cheap) */
   getMirroredFrame(video: HTMLVideoElement): HTMLCanvasElement | null {
     if (!this.mirrorCanvas || !this.mirrorCtx) return null;
 
@@ -54,12 +58,17 @@ export class CameraService {
     const h = video.videoHeight;
     if (!w || !h) return null;
 
-    if (this.mirrorCanvas.width !== w) this.mirrorCanvas.width = w;
-    if (this.mirrorCanvas.height !== h) this.mirrorCanvas.height = h;
+    // Preserve aspect ratio while capping the width for detection.
+    const scale = Math.min(1, CameraService.DETECT_WIDTH / w);
+    const dw = Math.max(1, Math.round(w * scale));
+    const dh = Math.max(1, Math.round(h * scale));
+
+    if (this.mirrorCanvas.width !== dw) this.mirrorCanvas.width = dw;
+    if (this.mirrorCanvas.height !== dh) this.mirrorCanvas.height = dh;
 
     // Draw mirrored using setTransform (faster than save/restore)
-    this.mirrorCtx.setTransform(-1, 0, 0, 1, w, 0);
-    this.mirrorCtx.drawImage(video, 0, 0, w, h);
+    this.mirrorCtx.setTransform(-1, 0, 0, 1, dw, 0);
+    this.mirrorCtx.drawImage(video, 0, 0, dw, dh);
     this.mirrorCtx.setTransform(1, 0, 0, 1, 0, 0);
 
     return this.mirrorCanvas;

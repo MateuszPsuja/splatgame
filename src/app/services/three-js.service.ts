@@ -78,6 +78,8 @@ export class ThreeJsService implements OnDestroy {
   private composer?: EffectComposer;
   private bloomPass?: UnrealBloomPass;
   private bloomDisabled = false;
+  // Set once the sustained-low-FPS guard disables bloom; keeps it off permanently.
+  private bloomAutoDegraded = false;
 
   // Impact juice / FX state
   private trauma = 0;
@@ -188,7 +190,9 @@ export class ThreeJsService implements OnDestroy {
 
     const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false });
     renderer.setSize(width, height, false);
-    renderer.setPixelRatio(window.devicePixelRatio);
+    // Cap DPR so the bloom/post chain fillrate stays sane on Retina displays
+    // (2x DPR = 4x pixels for every pass). 1.5 is visually near-lossless here.
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
     // three@0.128 exposes outputEncoding while the installed type package uses the newer API.
     (renderer as any).outputEncoding = (THREE as any).sRGBEncoding;
 
@@ -287,7 +291,10 @@ export class ThreeJsService implements OnDestroy {
     if (hdr) this.upgradeBloomTargets(bloom);
     composer.addPass(bloom);
     this.bloomPass = bloom;
-    this.bloomDisabled = false;
+    // Honor a prior auto-degrade across re-init so a slow machine doesn't
+    // get bloom back on every restart.
+    bloom.enabled = !this.bloomAutoDegraded;
+    this.bloomDisabled = this.bloomAutoDegraded;
 
     const vignette = new ShaderPass({
       uniforms: {
@@ -1423,7 +1430,20 @@ export class ThreeJsService implements OnDestroy {
     if (this.bloomPass && !this.bloomDisabled) {
       this.bloomPass.enabled = false;
       this.bloomDisabled = true;
+      this.bloomAutoDegraded = true;
     }
+  }
+
+  /**
+   * Toggle bloom for menu/preview phases where the full post chain is not
+   * needed. A no-op while the auto-degrade guard has disabled bloom, so a
+   * slow machine never gets it back.
+   */
+  setBloomEnabled(enabled: boolean): void {
+    if (!this.bloomPass) return;
+    if (enabled && this.bloomAutoDegraded) return;
+    this.bloomPass.enabled = enabled;
+    this.bloomDisabled = !enabled;
   }
 
   dispose(): void {

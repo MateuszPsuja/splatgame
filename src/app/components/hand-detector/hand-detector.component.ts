@@ -182,6 +182,8 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
     this.lastStartGestureProgress = -1;
     this.playGestureProgress.emit(0);
     if (!this.running) await this.prepareTracking();
+    // Preview phase only needs gesture tracking, not the full post chain.
+    this.threeJs.setBloomEnabled(false);
   }
 
   /** Clears a start-gesture preview without starting a round (e.g. returning to the name form). */
@@ -208,6 +210,8 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
     this.audio.startMusic();
     this.audio.setMusicMood('play');
     this.audio.cancelSpeech();
+    // Active round: full visuals back on (no-op if the FPS guard degraded bloom).
+    this.threeJs.setBloomEnabled(true);
     this.threeJs.setStreak(0);
     this.threeJs.setGameOverMood(false);
     this.threeJs.clearSplats();
@@ -220,6 +224,8 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
     this.startGestureBeganAt = null;
     this.startGestureArmedAt = 0;
     this.playGestureProgress.emit(0);
+    // Back to the game-over/popup phase: drop the bloom chain again.
+    this.threeJs.setBloomEnabled(false);
     this.threeJs.resetBall();
   }
 
@@ -319,6 +325,8 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
     const canvas = this.sceneRef?.nativeElement;
     if (!canvas) return;
     this.threeJs.init(canvas);
+    // Menu/preview phase: skip the bloom chain to keep the frame budget for detection.
+    this.threeJs.setBloomEnabled(false);
     this.threeJs.render(() => {});
   }
 
