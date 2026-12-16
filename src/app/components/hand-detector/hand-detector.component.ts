@@ -70,10 +70,14 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
   showRightColumn = true; // keep right column rendered but collapsed
   private previewingStartGesture = false;
   private startGestureBeganAt: number | null = null;
+  private startGestureLastSeenAt: number | null = null;
   private startGestureArmedAt = 0;
   private lastStartGestureProgress = -1;
   private readonly START_GESTURE_HOLD_MS = 850;
   private readonly START_GESTURE_GRACE_MS = 1500;
+  // How long the hand may leave the play zone (or the classifier may drop OPEN)
+  // without wiping the held start gesture. Brief gaps are normal hand jitter.
+  private readonly START_GESTURE_DROP_GRACE_MS = 350;
   private lastCameraError?: string;
   private lastMediapipeError?: string;
   private frameCount = 0;
@@ -183,6 +187,7 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
   async armGestureStart(): Promise<void> {
     this.previewingStartGesture = true;
     this.startGestureBeganAt = null;
+    this.startGestureLastSeenAt = null;
     this.startGestureArmedAt = performance.now();
     this.lastStartGestureProgress = -1;
     this.playGestureProgress.emit(0);
@@ -195,6 +200,7 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
   disarmGestureStart(): void {
     this.previewingStartGesture = false;
     this.startGestureBeganAt = null;
+    this.startGestureLastSeenAt = null;
     this.startGestureArmedAt = 0;
     this.playGestureProgress.emit(0);
   }
@@ -205,6 +211,7 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
     this.roundActive = true;
     this.previewingStartGesture = false;
     this.startGestureBeganAt = null;
+    this.startGestureLastSeenAt = null;
     this.startGestureArmedAt = 0;
     this.playGestureProgress.emit(0);
     this.score = 0;
@@ -227,6 +234,7 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
     this.roundActive = false;
     this.previewingStartGesture = false;
     this.startGestureBeganAt = null;
+    this.startGestureLastSeenAt = null;
     this.startGestureArmedAt = 0;
     this.playGestureProgress.emit(0);
     // Back to the game-over/popup phase: drop the bloom chain again.
@@ -300,6 +308,7 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
     this.running = false;
     this.previewingStartGesture = false;
     this.startGestureBeganAt = null;
+    this.startGestureLastSeenAt = null;
     this.startGestureArmedAt = 0;
     this.audio.stopMusic();
     this.audio.cancelSpeech();
@@ -463,19 +472,28 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
       return;
     }
 
-    // Mirrors the centred Play target: open palm, held deliberately in the middle of the scene.
-    const palmInPlayZone = hand?.gesture === 'OPEN'
-      && hand.landmarks[0]?.x > 0.36 && hand.landmarks[0]?.x < 0.64
-      && hand.landmarks[0]?.y > 0.38 && hand.landmarks[0]?.y < 0.72;
-
-    if (!palmInPlayZone) {
-      this.startGestureBeganAt = null;
-      if (this.lastStartGestureProgress !== 0) {
-        this.lastStartGestureProgress = 0;
-        this.emitInZone(() => this.playGestureProgress.emit(0));
+    // Mirrors the centred Play target: open palm, held deliberately in the middle
+    // of the scene. Anchored on the palm centre (wrist + four knuckles), which is
+    // stable against hand rotation — the wrist landmark alone drifts out of the
+    // zone when the hand tilts or sags, which wiped the hold mid-gesture.
+    if (!this.isPalmInPlayZone(hand)) {
+      // Tolerate brief gaps (noisy classifier frames, slight movement): only drop
+      // the hold once the hand has been out of the zone continuously for longer
+      // than the drop grace, so a jittery frame can't reset a nearly-full ring.
+      if (
+        this.startGestureBeganAt !== null &&
+        this.startGestureLastSeenAt !== null &&
+        now - this.startGestureLastSeenAt > this.START_GESTURE_DROP_GRACE_MS
+      ) {
+        this.startGestureBeganAt = null;
+        if (this.lastStartGestureProgress !== 0) {
+          this.lastStartGestureProgress = 0;
+          this.emitInZone(() => this.playGestureProgress.emit(0));
+        }
       }
       return;
     }
+    this.startGestureLastSeenAt = now;
 
     if (this.startGestureBeganAt === null) this.startGestureBeganAt = now;
     const progress = Math.min(1, (now - this.startGestureBeganAt) / this.START_GESTURE_HOLD_MS);
@@ -488,8 +506,34 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
     if (progress >= 1) {
       this.previewingStartGesture = false;
       this.startGestureBeganAt = null;
+      this.startGestureLastSeenAt = null;
       this.emitInZone(() => this.playGesture.emit());
     }
+  }
+
+  /** Wrist (0) + four knuckle MCPs (5, 9, 13, 17) averaged for the palm centre. */
+  private static readonly PALM_CENTER_LANDMARKS = [0, 5, 9, 13, 17];
+
+  /**
+   * Start-gesture zone test: an OPEN hand whose palm centre sits in the middle of
+   * the camera frame. The palm centre is the average of the wrist (0) and the four
+   * knuckle MCPs (5, 9, 13, 17) — far more stable than the wrist alone, which
+   * swings with hand rotation and sits low in the frame when the palm is aimed at
+   * the centred ring.
+   */
+  private isPalmInPlayZone(hand: HandDetectionResult | undefined): boolean {
+    if (!hand || hand.gesture !== 'OPEN') return false;
+    let x = 0;
+    let y = 0;
+    for (const i of HandDetectorComponent.PALM_CENTER_LANDMARKS) {
+      const lm = hand.landmarks[i];
+      if (!lm) return false;
+      x += lm.x;
+      y += lm.y;
+    }
+    x /= 5;
+    y /= 5;
+    return x > 0.32 && x < 0.68 && y > 0.32 && y < 0.78;
   }
 
   /** The tick loop runs outside the Angular zone; emit UI-facing events back inside it. */
