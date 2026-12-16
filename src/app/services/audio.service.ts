@@ -1,7 +1,17 @@
 import { Injectable } from '@angular/core';
 import { MusicMood, SynthwaveMusicEngine } from './music-engine';
 
-type SoundName = 'grab' | 'throw' | 'hit' | 'miss' | 'gameOver' | 'bullseye' | 'victory' | 'levelUp';
+type SoundName =
+  | 'grab'
+  | 'throw'
+  | 'hit'
+  | 'miss'
+  | 'gameOver'
+  | 'bullseye'
+  | 'victory'
+  | 'levelUp'
+  | 'targetHide'
+  | 'targetShow';
 
 const MUSIC_LEVEL = 0.5;
 const GAMEOVER_DUCK = 0.3;
@@ -96,6 +106,16 @@ export class AudioService {
   /** Bright ascending fanfare for a new best score. */
   playVictory(): void {
     this.play('victory');
+  }
+
+  /** Descending sweep + soft whoosh when a fading target vanishes. */
+  playTargetHide(): void {
+    this.play('targetHide');
+  }
+
+  /** Ascending two-note chime + sparkle when a fading target reappears. */
+  playTargetShow(): void {
+    this.play('targetShow');
   }
 
   startMusic(): void {
@@ -313,6 +333,25 @@ export class AudioService {
         this.noiseBurst({ start: start + 0.45, duration: 0.5, gain: 0.05, type: 'highpass', freq: 5500 });
         break;
       }
+      case 'targetHide':
+        // Descending sine sweep with a soft lowpass noise whoosh underneath.
+        this.tone(700, 0.4, 'sine', 0.09, now, 200 / 700);
+        this.noiseBurst({
+          start: now,
+          duration: 0.35,
+          gain: 0.07,
+          type: 'lowpass',
+          freq: 1400,
+          freqEnd: 250,
+          attack: 0.04,
+        });
+        break;
+      case 'targetShow':
+        // Ascending two-note chime plus a light highpass sparkle tail.
+        this.tone(520, 0.12, 'sine', 0.09, now, 1.02);
+        this.tone(780, 0.18, 'sine', 0.09, now + 0.1, 1.02);
+        this.noiseBurst({ start: now + 0.1, duration: 0.22, gain: 0.035, type: 'highpass', freq: 5000 });
+        break;
     }
   }
 

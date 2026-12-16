@@ -9,6 +9,24 @@ import { GammaCorrectionShader } from 'three/examples/jsm/shaders/GammaCorrectio
 import { ParticlePools } from '../three/particle-pools';
 import { createSplatGeometry, createSplatMaterial } from '../three/splat-shader';
 import { LEVELS } from '../models/level.types';
+import { AudioService } from './audio.service';
+
+/** One target mesh material with its authored opacity, snapshotted for fades. */
+interface FadeMeshEntry {
+  mat: THREE.MeshBasicMaterial;
+  baseOpacity: number;
+}
+
+/** Axis-aligned region a target can occupy, used for non-overlap placement.
+ *  Drifting targets sweep their whole box; static targets use a point box. */
+interface Envelope {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  /** Effective footprint radius (halo + tick extent + margin). */
+  eff: number;
+}
 
 /** One target on the back wall: layered ring group + hit/motion/fade state. */
 interface TargetInstance {
@@ -22,6 +40,10 @@ interface TargetInstance {
   centerY: number;
   outerRadius: number;
   hitFlashProgress: number;
+  /** Every target material with its base opacity, for fade-multiplier writes. */
+  fadeMeshes: FadeMeshEntry[];
+  /** Region this target occupies (base ± drift amplitudes, wall-clamped). */
+  envelope: Envelope;
   /** Sinusoidal drift; centerX/centerY follow the computed position. */
   motion?: {
     baseX: number;
@@ -33,11 +55,22 @@ interface TargetInstance {
     phaseX: number;
     phaseY: number;
   };
-  /** Blink on/off; hidden targets are skipped by hit testing. */
+  /** Fade blink cycle; only fully shown targets are hittable. */
   fade?: {
-    visible: boolean;
+    phase: 'shown' | 'hiding' | 'hidden' | 'showing';
     since: number; // performance.now() ms at the start of the current phase
   };
+}
+
+/** One planned target before mesh build: spot, size, and optional motion/fade.
+ *  `dirty` marks placements that fell back (shrunk radius or overlap risk). */
+interface PlannedTarget {
+  radius: number;
+  x: number;
+  y: number;
+  motion?: TargetInstance['motion'];
+  fade?: TargetInstance['fade'];
+  dirty: boolean;
 }
 
 /** Transient 3D letter flyby shown at the start of each level.
@@ -265,7 +298,38 @@ export class ThreeJsService implements OnDestroy {
   private readonly BOTTOM_WALL_Y = -5.0; // Y bottom boundary
   private readonly BALL_RADIUS = 0.3; // Smaller ball
 
-  constructor(private readonly zone: NgZone) {}
+  // Target size/spacing rules for levels 2-5
+  private readonly TARGET_MIN_RADIUS = 0.6; // Never tiny
+  private readonly TARGET_MAX_RADIUS = 1.05; // Varied, still below level 1's 1.4
+  private readonly TARGET_MIN_SIZE_DELTA = 0.12; // Visible size difference within a level
+  private readonly TARGET_GAP_MARGIN = 0.1; // Extra clearance between envelopes
+
+  // Fade blink cycle (ms): shown -> hiding -> hidden -> showing -> shown
+  private readonly FADE_SHOWN_MS = 3500;
+  private readonly FADE_TRANSITION_MS = 450;
+  private readonly FADE_HIDDEN_MS = 1000;
+  private readonly FADE_MIN_SCALE = 0.85; // Group shrink at full fade-out
+
+  // Play area for target placement and drift clamping (levels 2-5). Wide
+  // enough for three mutually-separated envelopes to fit with margin, while
+  // staying inside the visible room and the ball's reachable area.
+  private readonly TARGET_AREA_X = 2.5;
+  private readonly TARGET_AREA_Y = 1.4;
+
+  // Drift amplitude range sampled per drifting target.
+  private readonly DRIFT_AMP_MIN_X = 0.3;
+  private readonly DRIFT_AMP_MAX_X = 0.45;
+  private readonly DRIFT_AMP_MIN_Y = 0.15;
+  private readonly DRIFT_AMP_MAX_Y = 0.24;
+
+  // Whole-layout retries until every target places cleanly (no shrink, no
+  // overlap risk); falls back to the least-dirty attempt when exhausted.
+  private readonly LAYOUT_RESTARTS = 24;
+
+  constructor(
+    private readonly zone: NgZone,
+    private readonly audio: AudioService,
+  ) {}
 
   init(canvas: HTMLCanvasElement): void {
     // If a renderer is already live on this canvas, skip dispose/rebuild:
@@ -614,6 +678,16 @@ export class ThreeJsService implements OnDestroy {
     group.traverse((c) => { if ((c as any).renderOrder !== undefined) (c as any).renderOrder = 10; });
 
     this.scene.add(group);
+
+    // Snapshot every material's authored opacity so fade transitions can
+    // multiply all of them (halo, disc, bullseye, ring, and each tick).
+    const fadeMeshes: FadeMeshEntry[] = [];
+    group.traverse((c) => {
+      if (c instanceof THREE.Mesh && c.material instanceof THREE.MeshBasicMaterial) {
+        fadeMeshes.push({ mat: c.material, baseOpacity: c.material.opacity });
+      }
+    });
+
     return {
       group,
       ring,
@@ -625,16 +699,18 @@ export class ThreeJsService implements OnDestroy {
       centerY: y,
       outerRadius,
       hitFlashProgress: 0,
+      fadeMeshes,
+      envelope: this.makeEnvelope(x, y, outerRadius, 0, 0),
     };
   }
 
   /** Slow sinusoidal drift parameters for a target based at (baseX, baseY). */
-  private makeMotion(baseX: number, baseY: number): TargetInstance['motion'] {
+  private makeMotion(baseX: number, baseY: number, ampX: number, ampY: number): TargetInstance['motion'] {
     return {
       baseX,
       baseY,
-      ampX: 0.6,
-      ampY: 0.3,
+      ampX,
+      ampY,
       speedX: 0.25,
       speedY: 0.18,
       phaseX: Math.random() * Math.PI * 2,
@@ -642,11 +718,147 @@ export class ThreeJsService implements OnDestroy {
     };
   }
 
-  /** Random back-wall spot that keeps a radius-sized target fully inside the walls. */
-  private randomFadeSpot(radius: number): { x: number; y: number } {
-    const maxX = Math.max(0, Math.min(1.5, this.SIDE_WALL_X - radius - 0.15));
-    const maxY = Math.max(0, Math.min(0.7, this.TOP_WALL_Y - radius - 0.2));
-    return { x: (Math.random() * 2 - 1) * maxX, y: (Math.random() * 2 - 1) * maxY };
+  /** Effective footprint radius: halo (r * 1.22) or tick extent (r + 0.28), plus margin. */
+  private effectiveRadius(r: number): number {
+    return Math.max(r * 1.22, r + 0.28) + 0.05;
+  }
+
+  /** Region a target at (x, y) can occupy. Drift boxes are clamped to the
+   *  same play-area bounds the update loop applies, so envelopes match the
+   *  actual swept region exactly and can never invert. */
+  private makeEnvelope(x: number, y: number, radius: number, ampX: number, ampY: number): Envelope {
+    const eff = this.effectiveRadius(radius);
+    if (ampX <= 0 && ampY <= 0) {
+      return { minX: x, maxX: x, minY: y, maxY: y, eff };
+    }
+    const clamp = (v: number, lim: number): number => Math.max(-lim, Math.min(lim, v));
+    return {
+      minX: clamp(x - ampX, this.TARGET_AREA_X),
+      maxX: clamp(x + ampX, this.TARGET_AREA_X),
+      minY: clamp(y - ampY, this.TARGET_AREA_Y),
+      maxY: clamp(y + ampY, this.TARGET_AREA_Y),
+      eff,
+    };
+  }
+
+  /** Minimum distance between two envelope boxes (axis gaps combined via sqrt). */
+  private envelopeGap(a: Envelope, b: Envelope): number {
+    const dx = Math.max(0, Math.max(a.minX - b.maxX, b.minX - a.maxX));
+    const dy = Math.max(0, Math.max(a.minY - b.maxY, b.minY - a.maxY));
+    return Math.hypot(dx, dy);
+  }
+
+  /** True when a candidate envelope clears every placed envelope by the margin. */
+  private spotValid(candidate: Envelope, placed: Envelope[]): boolean {
+    return placed.every(
+      (p) => this.envelopeGap(candidate, p) >= candidate.eff + p.eff + this.TARGET_GAP_MARGIN,
+    );
+  }
+
+  /** Total envelope overlap a candidate would cause (0 = fully clear). */
+  private spotViolation(candidate: Envelope, placed: Envelope[]): number {
+    let violation = 0;
+    for (const p of placed) {
+      violation += Math.max(0, candidate.eff + p.eff + this.TARGET_GAP_MARGIN - this.envelopeGap(candidate, p));
+    }
+    return violation;
+  }
+
+  /**
+   * k radii in [TARGET_MIN_RADIUS, TARGET_MAX_RADIUS], pairwise at least
+   * TARGET_MIN_SIZE_DELTA apart. Built from gaps (each >= delta, summing to
+   * <= range width) so the delta holds by construction; order is shuffled.
+   */
+  private sampleRadii(k: number): number[] {
+    const min = this.TARGET_MIN_RADIUS;
+    const max = this.TARGET_MAX_RADIUS;
+    const delta = this.TARGET_MIN_SIZE_DELTA;
+    const width = max - min;
+    if (width < (k - 1) * delta) {
+      // Range too narrow for k separated radii: spread evenly (degraded delta).
+      return Array.from({ length: k }, (_, i) => min + (width * i) / Math.max(1, k - 1));
+    }
+    let remaining = width;
+    const gaps: number[] = [];
+    for (let i = 0; i < k - 1; i++) {
+      const left = k - 1 - i;
+      const hi = remaining - left * delta;
+      const gap = delta + Math.random() * Math.max(0, hi - delta);
+      gaps.push(gap);
+      remaining -= gap;
+    }
+    let base = min + Math.random() * Math.max(0, remaining);
+    const radii = [base];
+    for (const g of gaps) {
+      base += g;
+      radii.push(base);
+    }
+    for (let i = radii.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [radii[i], radii[j]] = [radii[j], radii[i]];
+    }
+    return radii;
+  }
+
+  /**
+   * Back-wall spot for a radius-sized, optionally drifting target whose envelope
+   * must clear every placed envelope within (boundX, boundY). Rejection sampling
+   * (capped at 60), then a coarse 7x5 grid, then 15% radius-shrink steps down to
+   * 0.5; if nothing fits, returns the least-overlapping grid spot with
+   * `failed: true`. Always terminates and returns. With `fixedRadius`, the
+   * shrink ladder is skipped (the caller cannot resize).
+   */
+  private findSpot(
+    radius: number,
+    ampX: number,
+    ampY: number,
+    placed: Envelope[],
+    fixedRadius = false,
+    boundX = this.TARGET_AREA_X,
+    boundY = this.TARGET_AREA_Y,
+  ): { x: number; y: number; radius: number; shrunk: boolean; failed: boolean } {
+    let r = radius;
+    let shrunk = false;
+    for (;;) {
+      for (let attempt = 0; attempt < 60; attempt++) {
+        const x = (Math.random() * 2 - 1) * boundX;
+        const y = (Math.random() * 2 - 1) * boundY;
+        if (this.spotValid(this.makeEnvelope(x, y, r, ampX, ampY), placed)) {
+          return { x, y, radius: r, shrunk, failed: false };
+        }
+      }
+      for (let gx = 0; gx < 7; gx++) {
+        for (let gy = 0; gy < 5; gy++) {
+          const x = -boundX + (2 * boundX * gx) / 6;
+          const y = -boundY + (2 * boundY * gy) / 4;
+          if (this.spotValid(this.makeEnvelope(x, y, r, ampX, ampY), placed)) {
+            return { x, y, radius: r, shrunk, failed: false };
+          }
+        }
+      }
+
+      if (fixedRadius || r <= 0.5 + 1e-6) break;
+      r = Math.max(0.5, r * 0.85);
+      shrunk = true;
+    }
+
+    // Give up on a fully clear slot: pick the grid spot with the least overlap.
+    let bestX = 0;
+    let bestY = 0;
+    let bestViolation = Infinity;
+    for (let gx = 0; gx < 7; gx++) {
+      for (let gy = 0; gy < 5; gy++) {
+        const x = -boundX + (2 * boundX * gx) / 6;
+        const y = -boundY + (2 * boundY * gy) / 4;
+        const violation = this.spotViolation(this.makeEnvelope(x, y, r, ampX, ampY), placed);
+        if (violation < bestViolation) {
+          bestViolation = violation;
+          bestX = x;
+          bestY = y;
+        }
+      }
+    }
+    return { x: bestX, y: bestY, radius: r, shrunk, failed: true };
   }
 
   /** Rebuild the target set for a level. Called on level start and round start. */
@@ -658,14 +870,23 @@ export class ThreeJsService implements OnDestroy {
     // Back wall available width (scene units) = 2 * SIDE_WALL_X
     const backWidth = this.SIDE_WALL_X * 2;
     const level1Radius = (backWidth * 0.5) / 2; // 1/2 of back wall width
-    const smallRadius = level1Radius * 0.55;
 
-    const add = (radius: number, x: number, y: number, motion?: TargetInstance['motion'], fade?: TargetInstance['fade']): void => {
+    const add = (
+      radius: number,
+      x: number,
+      y: number,
+      motion?: TargetInstance['motion'],
+      fade?: TargetInstance['fade'],
+    ): TargetInstance | undefined => {
       const t = this.buildTarget(radius, x, y);
-      if (!t) return;
-      if (motion) t.motion = motion;
+      if (!t) return undefined;
+      if (motion) {
+        t.motion = motion;
+        t.envelope = this.makeEnvelope(x, y, radius, motion.ampX, motion.ampY);
+      }
       if (fade) t.fade = fade;
       this.targets.push(t);
+      return t;
     };
 
     if (def.id === 1) {
@@ -673,34 +894,72 @@ export class ThreeJsService implements OnDestroy {
       return;
     }
 
-    if (def.id === 2) {
-      add(smallRadius, -1.35, 0);
-      add(smallRadius, 1.35, 0);
-      return;
+    // Levels 2-5: random spots and sizes (never tiny, visibly varied within a
+    // level) with envelope separation so targets never overlap, even mid-drift.
+    const since = performance.now();
+    for (const item of this.planLevelLayout(def.id, since)) {
+      add(item.radius, item.x, item.y, item.motion, item.fade);
     }
+  }
 
-    if (def.id === 3) {
-      add(smallRadius, -1.35, 0, this.makeMotion(-1.35, 0));
-      add(smallRadius, 1.35, 0, this.makeMotion(1.35, 0));
-      return;
-    }
+  /**
+   * Plan non-overlapping spots/sizes for levels 2-5. Retries the whole layout
+   * until every target places cleanly (no shrunk radius, no overlap-risk spot);
+   * falls back to the least-dirty attempt when the retry budget runs out.
+   */
+  private planLevelLayout(levelId: number, since: number): PlannedTarget[] {
+    const count = levelId === 2 ? 2 : 3;
+    const driftCount = levelId === 3 || levelId === 5 ? 2 : 0;
+    const fadeCount = levelId === 4 ? 3 : levelId === 5 ? 1 : 0;
 
-    if (def.id === 4) {
-      // All fading targets share one phase clock: they appear together,
-      // vanish together, then reappear at new random spots.
-      const since = performance.now();
-      for (let i = 0; i < 3; i++) {
-        const spot = this.randomFadeSpot(smallRadius);
-        add(smallRadius, spot.x, spot.y, undefined, { visible: true, since });
+    let best: PlannedTarget[] | undefined;
+    let bestDirty = Infinity;
+    for (let attempt = 0; attempt < this.LAYOUT_RESTARTS; attempt++) {
+      const layout = this.tryPlanLayout(count, driftCount, fadeCount, since);
+      const dirty = layout.filter((p) => p.dirty).length;
+      if (dirty === 0) return layout;
+      if (dirty < bestDirty) {
+        bestDirty = dirty;
+        best = layout;
       }
-      return;
     }
+    return best ?? [];
+  }
 
-    // Level 5: 2 slowly moving targets + 1 fading target.
-    add(smallRadius, -1.35, 0, this.makeMotion(-1.35, 0));
-    add(smallRadius, 1.35, 0, this.makeMotion(1.35, 0));
-    const spot = this.randomFadeSpot(smallRadius);
-    add(smallRadius, spot.x, spot.y, undefined, { visible: true, since: performance.now() });
+  /** One layout attempt: sample radii, then place targets in order against the
+   *  envelopes of already-placed ones. Drifting targets get per-target amplitudes
+   *  and bases kept inside the play area minus their amplitude so the full drift
+   *  box stays reachable. All fading targets of a level share one phase clock. */
+  private tryPlanLayout(count: number, driftCount: number, fadeCount: number, since: number): PlannedTarget[] {
+    const radii = this.sampleRadii(count);
+    const placed: Envelope[] = [];
+    const layout: PlannedTarget[] = [];
+    for (let i = 0; i < count; i++) {
+      const radius = radii[i];
+      const isDrifter = i < driftCount;
+      const isFader = !isDrifter && i >= count - fadeCount;
+      let ampX = 0;
+      let ampY = 0;
+      let boundX = this.TARGET_AREA_X;
+      let boundY = this.TARGET_AREA_Y;
+      if (isDrifter) {
+        ampX = this.DRIFT_AMP_MIN_X + Math.random() * (this.DRIFT_AMP_MAX_X - this.DRIFT_AMP_MIN_X);
+        ampY = this.DRIFT_AMP_MIN_Y + Math.random() * (this.DRIFT_AMP_MAX_Y - this.DRIFT_AMP_MIN_Y);
+        boundX = Math.max(0, this.TARGET_AREA_X - ampX);
+        boundY = Math.max(0, this.TARGET_AREA_Y - ampY);
+      }
+      const spot = this.findSpot(radius, ampX, ampY, placed, false, boundX, boundY);
+      placed.push(this.makeEnvelope(spot.x, spot.y, spot.radius, ampX, ampY));
+      layout.push({
+        radius: spot.radius,
+        x: spot.x,
+        y: spot.y,
+        motion: isDrifter ? this.makeMotion(spot.x, spot.y, ampX, ampY) : undefined,
+        fade: isFader ? { phase: 'shown', since } : undefined,
+        dirty: spot.failed || spot.shrunk,
+      });
+    }
+    return layout;
   }
 
   /** Remove every target group and release its geometries/materials. */
@@ -1062,41 +1321,99 @@ export class ThreeJsService implements OnDestroy {
     // Streak-driven target ring color: lerp toward gold at streak >= 3.
     const streakFactor = this.streak >= 3 ? Math.min((this.streak - 2) / 4, 1) : 0;
 
+    // Fade sounds fire once per blink-cycle transition, not per target: the
+    // shared phase clock makes all fading targets of a level flip together.
+    let playedHideSound = false;
+    let playedShowSound = false;
+
     for (const t of this.targets) {
       t.group.rotation.z += 0.0025;
+
+      // Fade state machine: shown -> hiding -> hidden -> showing -> shown.
+      // fadeFactor (1 = fully visible) drives opacity and group scale.
+      let fadeFactor = 1;
+      if (t.fade) {
+        const f = t.fade;
+        const elapsed = now - f.since;
+        switch (f.phase) {
+          case 'shown':
+            if (elapsed >= this.FADE_SHOWN_MS) {
+              f.phase = 'hiding';
+              f.since = now;
+              if (!playedHideSound) {
+                this.audio.playTargetHide();
+                playedHideSound = true;
+              }
+            }
+            break;
+          case 'hiding': {
+            const p = Math.min(1, elapsed / this.FADE_TRANSITION_MS);
+            const eased = p * p * (3 - 2 * p);
+            fadeFactor = 1 - eased;
+            if (p >= 1) {
+              f.phase = 'hidden';
+              f.since = now;
+              t.group.visible = false;
+            }
+            break;
+          }
+          case 'hidden':
+            fadeFactor = 0;
+            if (elapsed >= this.FADE_HIDDEN_MS) {
+              f.phase = 'showing';
+              f.since = now;
+              t.group.visible = true;
+              // Reappear at a fresh spot that clears the other targets'
+              // envelopes (including drifters' full sweep boxes).
+              const others = this.targets.filter((o) => o !== t).map((o) => o.envelope);
+              const spot = this.findSpot(t.outerRadius, 0, 0, others, true);
+              t.centerX = spot.x;
+              t.centerY = spot.y;
+              t.group.position.set(spot.x, spot.y, this.BACK_WALL_Z + 0.01);
+              t.envelope = this.makeEnvelope(spot.x, spot.y, t.outerRadius, 0, 0);
+              if (!playedShowSound) {
+                this.audio.playTargetShow();
+                playedShowSound = true;
+              }
+            }
+            break;
+          case 'showing': {
+            const p = Math.min(1, elapsed / this.FADE_TRANSITION_MS);
+            const eased = p * p * (3 - 2 * p);
+            fadeFactor = eased;
+            if (p >= 1) {
+              f.phase = 'shown';
+              f.since = now;
+              fadeFactor = 1;
+            }
+            break;
+          }
+        }
+        // Apply the factor to every material snapshot, plus a subtle shrink/grow.
+        for (const entry of t.fadeMeshes) {
+          entry.mat.opacity = entry.baseOpacity * fadeFactor;
+        }
+        const s = this.FADE_MIN_SCALE + (1 - this.FADE_MIN_SCALE) * fadeFactor;
+        t.group.scale.set(s, s, 1);
+      }
+
+      // Halo opacity is recomputed every frame, so the fade factor is folded
+      // into the pulse here (the fadeMeshes write above would otherwise win).
       const haloMat = t.halo.material as THREE.MeshBasicMaterial;
-      haloMat.opacity = 0.06 + ((Math.sin(now * 0.003) + 1) * 0.025);
+      haloMat.opacity = (0.06 + ((Math.sin(now * 0.003) + 1) * 0.025)) * fadeFactor;
       const pulse = 1 + Math.sin(now * 0.004) * 0.02;
       t.bullseye.scale.set(pulse, pulse, 1);
 
-      // Drift motion: slow sinusoidal movement clamped to the back wall.
+      // Drift motion: slow sinusoidal movement clamped to the play area
+      // (the same bounds the placement envelopes use).
       if (t.motion) {
         const m = t.motion;
-        const maxX = Math.max(0, Math.min(1.9, this.SIDE_WALL_X - t.outerRadius - 0.1));
-        const maxY = Math.max(0, Math.min(0.9, this.TOP_WALL_Y - t.outerRadius - 0.2));
         const nx = m.baseX + Math.sin(nowSec * m.speedX + m.phaseX) * m.ampX;
         const ny = m.baseY + Math.sin(nowSec * m.speedY + m.phaseY) * m.ampY;
-        t.centerX = Math.max(-maxX, Math.min(maxX, nx));
-        t.centerY = Math.max(-maxY, Math.min(maxY, ny));
+        t.centerX = Math.max(-this.TARGET_AREA_X, Math.min(this.TARGET_AREA_X, nx));
+        t.centerY = Math.max(-this.TARGET_AREA_Y, Math.min(this.TARGET_AREA_Y, ny));
         t.group.position.x = t.centerX;
         t.group.position.y = t.centerY;
-      }
-
-      // Fade blink: ~3.5s shown, ~1.2s hidden, new random spot on reappearance.
-      if (t.fade) {
-        if (t.fade.visible && now - t.fade.since >= 3500) {
-          t.fade.visible = false;
-          t.fade.since = now;
-          t.group.visible = false;
-        } else if (!t.fade.visible && now - t.fade.since >= 1200) {
-          t.fade.visible = true;
-          t.fade.since = now;
-          const spot = this.randomFadeSpot(t.outerRadius);
-          t.centerX = spot.x;
-          t.centerY = spot.y;
-          t.group.position.set(spot.x, spot.y, this.BACK_WALL_Z + 0.01);
-          t.group.visible = true;
-        }
       }
 
       // Ring tint: streak gold lerp, then the per-target hit flash on top.
@@ -1210,7 +1527,8 @@ export class ThreeJsService implements OnDestroy {
       let bestDist = Infinity;
       try {
         for (const t of this.targets) {
-          if (t.fade && !t.fade.visible) continue;
+          // Fading targets only register hits while fully shown.
+          if (t.fade && t.fade.phase !== 'shown') continue;
           const dx = pos.x - t.centerX;
           const dy = pos.y - t.centerY;
           const dist = Math.sqrt(dx * dx + dy * dy);
