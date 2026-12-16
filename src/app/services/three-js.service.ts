@@ -233,18 +233,47 @@ export class ThreeJsService implements OnDestroy {
     this.buildTrail();
     this.buildDust();
 
-    // Post-processing: bloom -> vignette -> gamma (0.128 has no OutputPass)
+    // Post-processing: bloom -> vignette -> gamma -> dither (0.128 has no OutputPass)
     this.setupPostProcessing(width, height);
 
     this.attachResizeObserver(canvas);
   }
 
-  /** Build the bloom + vignette + gamma correction pipeline for the renderer. */
+  /** Build the bloom + vignette + gamma + dither pipeline for the renderer. */
   private setupPostProcessing(width: number, height: number): void {
     if (!this.renderer || !this.scene || !this.camera) return;
 
     const composer = new EffectComposer(this.renderer);
+    const hdr = this.supportsHalfFloatTargets();
+    if (hdr) this.upgradeComposerBuffers(composer);
     composer.addPass(new RenderPass(this.scene, this.camera));
+
+    // 8-bit buffers clamped HDR before bloom; half-float buffers preserve it.
+    // Clamp here so bloom thresholds and halo brightness stay as tuned.
+    if (hdr) {
+      const clamp = new ShaderPass({
+        uniforms: {
+          tDiffuse: { value: null },
+        },
+        vertexShader: /* glsl */ `
+          varying vec2 vUv;
+          void main() {
+            vUv = uv;
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          }
+        `,
+        fragmentShader: /* glsl */ `
+          uniform sampler2D tDiffuse;
+          varying vec2 vUv;
+          void main() {
+            vec4 color = texture2D(tDiffuse, vUv);
+            color.rgb = clamp(color.rgb, 0.0, 1.0);
+            gl_FragColor = color;
+          }
+        `,
+      });
+      composer.addPass(clamp);
+    }
 
     // UnrealBloomPass halves its input resolution internally (bright pass + mip
     // chain), so passing the full canvas size yields a half-res bloom that keeps
@@ -255,6 +284,7 @@ export class ThreeJsService implements OnDestroy {
       0.4,
       0.85,
     );
+    if (hdr) this.upgradeBloomTargets(bloom);
     composer.addPass(bloom);
     this.bloomPass = bloom;
     this.bloomDisabled = false;
@@ -262,7 +292,7 @@ export class ThreeJsService implements OnDestroy {
     const vignette = new ShaderPass({
       uniforms: {
         tDiffuse: { value: null },
-        uDarkness: { value: 0.35 },
+        uDarkness: { value: 0.65 },
       },
       vertexShader: /* glsl */ `
         varying vec2 vUv;
@@ -290,7 +320,83 @@ export class ThreeJsService implements OnDestroy {
     const gamma = new ShaderPass(GammaCorrectionShader);
     composer.addPass(gamma);
 
+    // Dither on the final 8-bit write: breaks up residual gradient banding
+    // without visible animated grain (static interleaved-gradient noise).
+    const dither = new ShaderPass({
+      uniforms: {
+        tDiffuse: { value: null },
+        uAmp: { value: 2.0 / 255.0 },
+      },
+      vertexShader: /* glsl */ `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform sampler2D tDiffuse;
+        uniform float uAmp;
+        varying vec2 vUv;
+        void main() {
+          vec4 color = texture2D(tDiffuse, vUv);
+          float n = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+          color.rgb += (n - 0.5) * uAmp;
+          gl_FragColor = color;
+        }
+      `,
+    });
+    composer.addPass(dither);
+
     this.composer = composer;
+  }
+
+  /** Half-float render targets are renderable on WebGL2 with EXT_color_buffer_half_float or _float. */
+  private supportsHalfFloatTargets(): boolean {
+    if (!this.renderer || !this.renderer.capabilities.isWebGL2) return false;
+    const gl = this.renderer.getContext();
+    return !!(
+      gl.getExtension('EXT_color_buffer_half_float') ||
+      gl.getExtension('EXT_color_buffer_float')
+    );
+  }
+
+  /** Swap the composer's 8-bit buffers for half-float ones: dark linear wall values only occupy a handful of 8-bit code values, so the light gradient quantizes into wide visible rings before gamma runs. Half-float keeps it continuous until the final dithered 8-bit canvas write. */
+  private upgradeComposerBuffers(composer: EffectComposer): void {
+    const toHalfFloat = (source: THREE.WebGLRenderTarget): THREE.WebGLRenderTarget => {
+      const target = new THREE.WebGLRenderTarget(source.width, source.height, {
+        minFilter: THREE.LinearFilter,
+        magFilter: THREE.LinearFilter,
+        format: THREE.RGBAFormat,
+        type: THREE.HalfFloatType,
+      });
+      target.texture.name = source.texture.name;
+      source.dispose();
+      return target;
+    };
+    composer.renderTarget1 = toHalfFloat(composer.renderTarget1);
+    composer.renderTarget2 = toHalfFloat(composer.renderTarget2);
+    composer.writeBuffer = composer.renderTarget1;
+    composer.readBuffer = composer.renderTarget2;
+  }
+
+  /** Recreate UnrealBloomPass's 8-bit bright pass and mip chain as half-float so the halo gradient stays continuous. */
+  private upgradeBloomTargets(bloom: UnrealBloomPass): void {
+    const toHalfFloat = (target: THREE.WebGLRenderTarget): THREE.WebGLRenderTarget => {
+      const next = new THREE.WebGLRenderTarget(target.width, target.height, {
+        minFilter: THREE.LinearFilter,
+        magFilter: THREE.LinearFilter,
+        format: THREE.RGBAFormat,
+        type: THREE.HalfFloatType,
+      });
+      next.texture.name = target.texture.name;
+      next.texture.generateMipmaps = false;
+      target.dispose();
+      return next;
+    };
+    bloom.renderTargetBright = toHalfFloat(bloom.renderTargetBright);
+    bloom.renderTargetsHorizontal = bloom.renderTargetsHorizontal.map(toHalfFloat);
+    bloom.renderTargetsVertical = bloom.renderTargetsVertical.map(toHalfFloat);
   }
 
   /** Keep renderer/camera in sync with the canvas layout size. */
@@ -446,9 +552,19 @@ export class ThreeJsService implements OnDestroy {
   private createWallMaterial(color: number): THREE.MeshStandardMaterial {
     return new THREE.MeshStandardMaterial({
       color,
-      side: THREE.BackSide,
+      // three@0.128 culls the mirrored room geometry entirely with BackSide
+      // (scale(-1,1,1) flips apparent winding); DoubleSide keeps the inside
+      // faces visible with the inward normals the mirror produces.
+      side: THREE.DoubleSide,
       metalness: 0.1,
       roughness: 0.8,
+      // Ghost shell: additive blending keeps unlit wall areas see-through while
+      // the lit glow pools add over the background. Low opacity keeps the box
+      // barely visible; opacity scales the glow contribution.
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      opacity: 0.12,
+      depthWrite: false,
     });
   }
 

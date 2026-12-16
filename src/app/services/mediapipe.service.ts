@@ -17,6 +17,7 @@ export class MediapipeService implements OnDestroy {
   readonly state$: Observable<MediapipeState> = this.stateSubject.asObservable();
 
   private frameInFlight = false;
+  private detectFailed = false;
 
   constructor(private readonly zone: NgZone) {}
 
@@ -50,10 +51,24 @@ export class MediapipeService implements OnDestroy {
       return [];
     }
 
+    // A video without dimensions yet (play() resolved before the first frame on
+    // slow camera startups) makes MediaPipe's graph fail fatally; skip the frame.
+    const width = source instanceof HTMLVideoElement ? source.videoWidth : source.width;
+    const height = source instanceof HTMLVideoElement ? source.videoHeight : source.height;
+    if (!width || !height) {
+      return [];
+    }
+
     try {
       this.frameInFlight = true;
       const result = this.landmarker.detectForVideo(source, timestampMs);
       return this.toResults(result);
+    } catch (error) {
+      if (!this.detectFailed) {
+        this.detectFailed = true;
+        console.error('MediaPipe detection failed', error);
+      }
+      return [];
     } finally {
       this.frameInFlight = false;
     }
