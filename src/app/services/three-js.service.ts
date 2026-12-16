@@ -52,6 +52,9 @@ export class ThreeJsService implements OnDestroy {
   private renderer?: THREE.WebGLRenderer;
   private scene?: THREE.Scene;
   private camera?: THREE.PerspectiveCamera;
+  // Canvas the live renderer is attached to; lets init() skip a full
+  // dispose/rebuild when called repeatedly on the same canvas.
+  private canvas?: HTMLCanvasElement;
   private animationId?: number;
   private ball?: THREE.Mesh;
   private cube?: THREE.Mesh;
@@ -183,7 +186,14 @@ export class ThreeJsService implements OnDestroy {
   constructor(private readonly zone: NgZone) {}
 
   init(canvas: HTMLCanvasElement): void {
+    // If a renderer is already live on this canvas, skip dispose/rebuild:
+    // a second init() would recompile every shader right when tracking starts.
+    if (this.renderer && this.canvas === canvas) {
+      return;
+    }
+
     this.dispose();
+    this.canvas = canvas;
 
     const width = canvas.clientWidth;
     const height = canvas.clientHeight;
@@ -239,6 +249,10 @@ export class ThreeJsService implements OnDestroy {
 
     // Post-processing: bloom -> vignette -> gamma -> dither (0.128 has no OutputPass)
     this.setupPostProcessing(width, height);
+
+    // Precompile scene shaders up front so the first live frames don't stall
+    // the rAF loop compiling the heavy materials lazily.
+    renderer.compile(scene, camera);
 
     this.attachResizeObserver(canvas);
   }
@@ -1507,6 +1521,7 @@ export class ThreeJsService implements OnDestroy {
     this.renderer = undefined;
     this.scene = undefined;
     this.camera = undefined;
+    this.canvas = undefined;
     this.ball = undefined;
     this.cube = undefined;
 

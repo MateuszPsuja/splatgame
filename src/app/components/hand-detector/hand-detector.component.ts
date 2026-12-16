@@ -80,6 +80,11 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
   private latencySum = 0;
   private metricsWindowStart = 0;
   private readonly METRICS_INTERVAL_MS = 500;
+  // Per-stage frame timings (ms) accumulated over the metrics window
+  private frameSum = 0;
+  private detectSum = 0;
+  private overlaySum = 0;
+  private renderSum = 0;
 
   toggleSidebar(): void {
     this.sidebarCollapsed = !this.sidebarCollapsed;
@@ -283,6 +288,10 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
     this.lastFrameTime = performance.now();
     this.frameCount = 0;
     this.latencySum = 0;
+    this.frameSum = 0;
+    this.detectSum = 0;
+    this.overlaySum = 0;
+    this.renderSum = 0;
     this.metricsWindowStart = this.lastFrameTime;
     this.zone.runOutsideAngular(() => this.tick());
   }
@@ -337,15 +346,21 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
 
     const video = this.videoRef.nativeElement;
     // Get mirrored frame for detection so coordinates match visual display
+    let stageMark = performance.now();
     const mirroredFrame = this.camera.getMirroredFrame(video);
+    this.frameSum += performance.now() - stageMark;
     // Use mirrored frame if available, otherwise fall back to raw video
+    stageMark = performance.now();
     const results = this.mediapipe.detect(mirroredFrame ?? video, now);
+    this.detectSum += performance.now() - stageMark;
 
+    stageMark = performance.now();
     // Update camera overlay with skeleton (dots and lines)
     this.visualizer.renderSkeleton(results, video);
 
     // Update hand overlay on 3D scene with icon (render all detected hands)
     this.handVisualizer?.render(results, video);
+    this.overlaySum += performance.now() - stageMark;
 
     // Prefer RIGHT hand for interaction, but fall back to the first detected hand (supports left-hand users)
     const primaryHand = results.find(h => h.handedness === 'RIGHT') ?? results[0];
@@ -378,7 +393,9 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
     }
 
     // Render 3D scene
+    stageMark = performance.now();
     this.threeJs.render(() => {});
+    this.renderSum += performance.now() - stageMark;
 
     const latencyMs = performance.now() - now;
     this.frameCount += 1;
@@ -391,6 +408,15 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
       const avgLatency = this.latencySum / this.frameCount;
       const hands = results.length;
       const debugSamples = this.showDebugPanel ? results : undefined;
+      if (this.showDebugPanel && this.frameCount > 0) {
+        console.debug('[perf] avg ms/frame:', {
+          mirroredFrame: Number((this.frameSum / this.frameCount).toFixed(2)),
+          detect: Number((this.detectSum / this.frameCount).toFixed(2)),
+          overlays: Number((this.overlaySum / this.frameCount).toFixed(2)),
+          threeRender: Number((this.renderSum / this.frameCount).toFixed(2)),
+          total: Number(avgLatency.toFixed(2)),
+        });
+      }
       this.checkBloomDegrade(avgFps, now);
       this.zone.run(() => {
         this.metrics.set({ fps: Number(avgFps.toFixed(1)), latencyMs: Number(avgLatency.toFixed(1)), hands });
@@ -398,6 +424,10 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
       });
       this.frameCount = 0;
       this.latencySum = 0;
+      this.frameSum = 0;
+      this.detectSum = 0;
+      this.overlaySum = 0;
+      this.renderSum = 0;
       this.metricsWindowStart = now;
     }
 

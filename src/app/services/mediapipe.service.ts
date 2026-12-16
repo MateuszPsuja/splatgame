@@ -16,8 +16,10 @@ export class MediapipeService implements OnDestroy {
   private stateSubject = new BehaviorSubject<MediapipeState>({ initialized: false });
   readonly state$: Observable<MediapipeState> = this.stateSubject.asObservable();
 
-  private frameInFlight = false;
   private detectFailed = false;
+  // MediaPipe's VIDEO graph requires strictly increasing timestamps across all
+  // detect calls (including warm-up); bump by 1 if a caller passes a stale one.
+  private lastDetectTimestamp = 0;
 
   constructor(private readonly zone: NgZone) {}
 
@@ -26,19 +28,72 @@ export class MediapipeService implements OnDestroy {
       return;
     }
 
+    this.installWasmLogFilter();
+
     try {
       const vision = await import('@mediapipe/tasks-vision');
       const filesetResolver = await vision.FilesetResolver.forVisionTasks(
-        'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.8/wasm'
+        // Keep in sync with the @mediapipe/tasks-vision package version in package.json.
+        'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.21/wasm'
       );
 
       this.landmarker = await this.createLandmarker(vision, filesetResolver);
+
+      this.warmUp();
 
       this.stateSubject.next({ initialized: true });
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Failed to initialize MediaPipe';
       this.stateSubject.next({ initialized: false, error: message });
       throw error;
+    }
+  }
+
+  /**
+   * MediaPipe's emscripten WASM prints glog-formatted I/W lines via console.
+   * tasks-vision 0.10.x has no log-level API, so wrap the console methods and
+   * drop only messages whose first arg matches glog info/warn format. E/F-level
+   * and everything non-glog pass through untouched. Fail-open: if the pattern
+   * misses a future format, noise reappears rather than data is lost.
+   */
+  private installWasmLogFilter(): void {
+    const c = globalThis.console;
+    if ((c as any).__glogFiltered) return;
+
+    const GLOG_IW = /^[IW]\d{4}\s\d{2}:\d{2}:\d{2}\.\d+\s+\d+\s+\S+:\d+\]/;
+    const shouldDrop = (args: any[]): boolean =>
+      typeof args[0] === 'string' && GLOG_IW.test(args[0]);
+
+    for (const level of ['log', 'info', 'warn', 'error'] as const) {
+      const original = c[level].bind(c);
+      (c as any)[level] = (...args: any[]): void => {
+        if (shouldDrop(args)) return;
+        original(...args);
+      };
+    }
+    (c as any).__glogFiltered = true;
+  }
+
+  /**
+   * Run a few best-effort detections on a dummy frame so the first live frames
+   * don't pay the graph's GPU shader compilation. Failures must not break init.
+   */
+  private warmUp(): void {
+    try {
+      const canvas = document.createElement('canvas');
+      canvas.width = 256;
+      canvas.height = 256;
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.fillStyle = '#000';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+      }
+      for (let ts = 1; ts <= 3; ts++) {
+        this.landmarker.detectForVideo(canvas, ts);
+      }
+      this.lastDetectTimestamp = 3;
+    } catch {
+      // Warm-up is best-effort; real detections still run through detect().
     }
   }
 
@@ -63,7 +118,7 @@ export class MediapipeService implements OnDestroy {
   }
 
   detect(source: HTMLVideoElement | HTMLCanvasElement, timestampMs: number): HandDetectionResult[] {
-    if (!this.landmarker || this.frameInFlight) {
+    if (!this.landmarker) {
       return [];
     }
 
@@ -76,8 +131,9 @@ export class MediapipeService implements OnDestroy {
     }
 
     try {
-      this.frameInFlight = true;
-      const result = this.landmarker.detectForVideo(source, timestampMs);
+      const timestamp = timestampMs > this.lastDetectTimestamp ? timestampMs : this.lastDetectTimestamp + 1;
+      this.lastDetectTimestamp = timestamp;
+      const result = this.landmarker.detectForVideo(source, timestamp);
       return this.toResults(result);
     } catch (error) {
       if (!this.detectFailed) {
@@ -85,8 +141,6 @@ export class MediapipeService implements OnDestroy {
         console.error('MediaPipe detection failed', error);
       }
       return [];
-    } finally {
-      this.frameInFlight = false;
     }
   }
 
