@@ -181,8 +181,9 @@ export class AudioService {
     this.speak(`Level ${level}`, 1.0);
   }
 
-  speakWin(): void {
-    this.speak('You win!', 1.0);
+  speakWin(score: number): void {
+    const text = `You win, ${score} ${score === 1 ? 'point' : 'points'}`;
+    this.speak(text, 1.0);
   }
 
   speakGameOver(score: number): void {

@@ -174,7 +174,7 @@ export class AppComponent {
     const finalScore = this.detector?.score ?? 0;
     const entry = this.scores.addScore(this.playerName || 'Player', finalScore);
     this.audio.playVictory();
-    this.audio.speakWin();
+    this.audio.speakWin(finalScore);
     this.fireworks?.launch();
     this.popupError = undefined;
     this.popupTitle = 'You Win!';
