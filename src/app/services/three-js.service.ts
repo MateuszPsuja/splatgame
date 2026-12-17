@@ -152,6 +152,11 @@ export class ThreeJsService implements OnDestroy {
   private impactRingGeometry?: THREE.RingGeometry;
   private pools?: ParticlePools;
   private targets: TargetInstance[] = [];
+  // Single active-fader scheduler: at most one fading target blinks at a time.
+  // activeFade is the fader currently mid-cycle; lastCompletedFade is excluded
+  // from the next pick (when >=2 faders exist) to avoid immediate repeats.
+  private activeFade: TargetInstance | null = null;
+  private lastCompletedFade: TargetInstance | null = null;
   private floorGrid?: THREE.GridHelper;
 
   // Post-processing
@@ -928,7 +933,8 @@ export class ThreeJsService implements OnDestroy {
   /** One layout attempt: sample radii, then place targets in order against the
    *  envelopes of already-placed ones. Drifting targets get per-target amplitudes
    *  and bases kept inside the play area minus their amplitude so the full drift
-   *  box stays reachable. All fading targets of a level share one phase clock. */
+   *  box stays reachable. Every fader starts in `shown`; the single-fader
+   *  scheduler in updatePhysics() picks which one blinks next. */
   private tryPlanLayout(count: number, driftCount: number, fadeCount: number, since: number): PlannedTarget[] {
     const radii = this.sampleRadii(count);
     const placed: Envelope[] = [];
@@ -971,6 +977,8 @@ export class ThreeJsService implements OnDestroy {
       });
     }
     this.targets = [];
+    this.activeFade = null;
+    this.lastCompletedFade = null;
   }
 
   /**
@@ -1320,10 +1328,28 @@ export class ThreeJsService implements OnDestroy {
     // Streak-driven target ring color: lerp toward gold at streak >= 3.
     const streakFactor = this.streak >= 3 ? Math.min((this.streak - 2) / 4, 1) : 0;
 
-    // Fade sounds fire once per blink-cycle transition, not per target: the
-    // shared phase clock makes all fading targets of a level flip together.
+    // Fade sounds fire once per blink-cycle transition. Only the scheduler's
+    // active fader advances phases, so at most one transition happens per frame.
     let playedHideSound = false;
     let playedShowSound = false;
+
+    // Single active-fader scheduler: when no fader is mid-cycle, pick a random
+    // one whose phase is 'shown' and start its shown timer fresh. With >=2
+    // candidates, skip the one that just completed so the same target does not
+    // vanish twice in a row.
+    if (!this.activeFade) {
+      let candidates = this.targets.filter((t) => t.fade && t.fade.phase === 'shown');
+      if (candidates.length >= 2 && this.lastCompletedFade) {
+        candidates = candidates.filter((t) => t !== this.lastCompletedFade);
+      }
+      if (candidates.length > 0) {
+        const picked = candidates[Math.floor(Math.random() * candidates.length)];
+        if (picked.fade) {
+          picked.fade.since = now;
+          this.activeFade = picked;
+        }
+      }
+    }
 
     for (const t of this.targets) {
       t.group.rotation.z += 0.0025;
@@ -1333,59 +1359,66 @@ export class ThreeJsService implements OnDestroy {
       let fadeFactor = 1;
       if (t.fade) {
         const f = t.fade;
-        const elapsed = now - f.since;
-        switch (f.phase) {
-          case 'shown':
-            if (elapsed >= this.FADE_SHOWN_MS) {
-              f.phase = 'hiding';
-              f.since = now;
-              if (!playedHideSound) {
-                this.audio.playTargetHide();
-                playedHideSound = true;
+        // Only the scheduler's active fader advances phases; inactive faders
+        // stay 'shown' with fadeFactor 1 (full opacity/scale) and remain hittable.
+        if (t === this.activeFade) {
+          const elapsed = now - f.since;
+          switch (f.phase) {
+            case 'shown':
+              if (elapsed >= this.FADE_SHOWN_MS) {
+                f.phase = 'hiding';
+                f.since = now;
+                if (!playedHideSound) {
+                  this.audio.playTargetHide();
+                  playedHideSound = true;
+                }
               }
-            }
-            break;
-          case 'hiding': {
-            const p = Math.min(1, elapsed / this.FADE_TRANSITION_MS);
-            const eased = p * p * (3 - 2 * p);
-            fadeFactor = 1 - eased;
-            if (p >= 1) {
-              f.phase = 'hidden';
-              f.since = now;
-              t.group.visible = false;
-            }
-            break;
-          }
-          case 'hidden':
-            fadeFactor = 0;
-            if (elapsed >= this.FADE_HIDDEN_MS) {
-              f.phase = 'showing';
-              f.since = now;
-              t.group.visible = true;
-              // Reappear at a fresh spot that clears the other targets'
-              // envelopes (including drifters' full sweep boxes).
-              const others = this.targets.filter((o) => o !== t).map((o) => o.envelope);
-              const spot = this.findSpot(t.outerRadius, 0, 0, others, true);
-              t.centerX = spot.x;
-              t.centerY = spot.y;
-              t.group.position.set(spot.x, spot.y, this.BACK_WALL_Z + 0.01);
-              t.envelope = this.makeEnvelope(spot.x, spot.y, t.outerRadius, 0, 0);
-              if (!playedShowSound) {
-                this.audio.playTargetShow();
-                playedShowSound = true;
+              break;
+            case 'hiding': {
+              const p = Math.min(1, elapsed / this.FADE_TRANSITION_MS);
+              const eased = p * p * (3 - 2 * p);
+              fadeFactor = 1 - eased;
+              if (p >= 1) {
+                f.phase = 'hidden';
+                f.since = now;
+                t.group.visible = false;
               }
+              break;
             }
-            break;
-          case 'showing': {
-            const p = Math.min(1, elapsed / this.FADE_TRANSITION_MS);
-            const eased = p * p * (3 - 2 * p);
-            fadeFactor = eased;
-            if (p >= 1) {
-              f.phase = 'shown';
-              f.since = now;
-              fadeFactor = 1;
+            case 'hidden':
+              fadeFactor = 0;
+              if (elapsed >= this.FADE_HIDDEN_MS) {
+                f.phase = 'showing';
+                f.since = now;
+                t.group.visible = true;
+                // Reappear at a fresh spot that clears the other targets'
+                // envelopes (including drifters' full sweep boxes).
+                const others = this.targets.filter((o) => o !== t).map((o) => o.envelope);
+                const spot = this.findSpot(t.outerRadius, 0, 0, others, true);
+                t.centerX = spot.x;
+                t.centerY = spot.y;
+                t.group.position.set(spot.x, spot.y, this.BACK_WALL_Z + 0.01);
+                t.envelope = this.makeEnvelope(spot.x, spot.y, t.outerRadius, 0, 0);
+                if (!playedShowSound) {
+                  this.audio.playTargetShow();
+                  playedShowSound = true;
+                }
+              }
+              break;
+            case 'showing': {
+              const p = Math.min(1, elapsed / this.FADE_TRANSITION_MS);
+              const eased = p * p * (3 - 2 * p);
+              fadeFactor = eased;
+              if (p >= 1) {
+                f.phase = 'shown';
+                f.since = now;
+                fadeFactor = 1;
+                // Cycle complete: hand the slot back to the scheduler.
+                this.lastCompletedFade = t;
+                this.activeFade = null;
+              }
+              break;
             }
-            break;
           }
         }
         // Apply the factor to every material snapshot, plus a subtle shrink/grow.
