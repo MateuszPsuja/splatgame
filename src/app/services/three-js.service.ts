@@ -280,11 +280,11 @@ export class ThreeJsService implements OnDestroy {
 
   // Physics constants
   private readonly THROW_SCALE = 1.0; // Scene-space velocity is already in units/frame
-  private readonly THROW_SPEED_CUT = 0.75; // Requested 25% slower throws
-  private readonly MAX_THROW_SPEED = 0.22; // Per-axis cap, units/frame
-  private readonly DAMPING = 0.98; // Velocity damping per frame (less friction)
+  private readonly THROW_SPEED_CUT = 1.0; // Full release velocity (no slowdown)
+  private readonly MAX_THROW_SPEED = 0.32; // Per-axis cap, units/frame
+  private readonly DAMPING = 0.995; // Velocity damping per frame (matches Z so ball keeps thrown direction)
   private readonly DAMPING_Z = 0.995; // Less damping on Z to ensure ball reaches back wall
-  private readonly GRAVITY = 0.00075; // Slight gravity effect (×0.75 to match slower throws)
+  private readonly GRAVITY = 0.0004; // Weaker gravity for floatier arcs
   private readonly MIN_VELOCITY = 0.001; // Stop threshold
   private readonly MIN_Z_VELOCITY = -0.06; // Minimum Z velocity to ensure ball reaches back wall
   // Forward-assist ramp rate: Z velocity accelerates gently toward MIN_Z_VELOCITY
