@@ -244,16 +244,16 @@ export class ThreeJsService implements OnDestroy {
     0x66ff33, // lime
   ];
 
-  // Depth→scene-Z mapping: hand 1.05 m from camera → near (2.2), 0.45 m → far (-1.2).
+  // Depth→scene-Z mapping: hand 1.05 m from camera → near (1.8), 0.45 m → far (-1.2).
   // Narrow band = high sensitivity: small hand movements produce visible Z motion.
-  // DEPTH_NEAR_Z stays ~0.8 units in front of the camera (z = 3) so natural
+  // DEPTH_NEAR_Z stays ~1.2 units in front of the camera (z = 3) so natural
   // perspective can't blow the ball up or clip it against the near plane.
   private readonly DEPTH_NEAR_M = 0.45;
   private readonly DEPTH_FAR_M = 1.05;
-  private readonly DEPTH_NEAR_Z = 2.2;
+  private readonly DEPTH_NEAR_Z = 1.8;
   private readonly DEPTH_FAR_Z = -1.2;
   // Normalized depth whose mapped scene Z equals the old spawn position (z = 1.5)
-  private readonly BALL_SPAWN_NORM_Z = (2.2 - 1.5) / 3.4;
+  private readonly BALL_SPAWN_NORM_Z = (this.DEPTH_NEAR_Z - 1.5) / (this.DEPTH_NEAR_Z - this.DEPTH_FAR_Z);
 
   // Ball grab state
   private ballGrabbed = false;
