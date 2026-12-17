@@ -8,7 +8,7 @@ import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass';
 import { GammaCorrectionShader } from 'three/examples/jsm/shaders/GammaCorrectionShader';
 import { ParticlePools } from '../three/particle-pools';
 import { createSplatGeometry, createSplatMaterial } from '../three/splat-shader';
-import { LEVELS } from '../models/level.types';
+import { LEVELS, LevelDef } from '../models/level.types';
 import { AudioService } from './audio.service';
 
 /** One target mesh material with its authored opacity, snapshotted for fades. */
@@ -55,6 +55,13 @@ interface TargetInstance {
     phaseX: number;
     phaseY: number;
   };
+  /** Rigid-carousel orbit around the back-wall center (0,0), mutually
+   *  exclusive with motion; centerX/centerY follow the computed position. */
+  orbit?: {
+    radius: number;
+    omega: number;
+    phase: number;
+  };
   /** Fade blink cycle; only fully shown targets are hittable. */
   fade?: {
     phase: 'shown' | 'hiding' | 'hidden' | 'showing';
@@ -69,6 +76,7 @@ interface PlannedTarget {
   x: number;
   y: number;
   motion?: TargetInstance['motion'];
+  orbit?: TargetInstance['orbit'];
   fade?: TargetInstance['fade'];
   dirty: boolean;
 }
@@ -325,6 +333,17 @@ export class ThreeJsService implements OnDestroy {
   private readonly DRIFT_AMP_MAX_X = 0.45;
   private readonly DRIFT_AMP_MIN_Y = 0.15;
   private readonly DRIFT_AMP_MAX_Y = 0.24;
+
+  // Level 5 rigid-carousel orbit: shared angular speed, fixed 120° spacing,
+  // random global phase and direction per setupLevel. Orbit radii stay inside
+  // the ball-reachable zone (orbit apex ~= TOP_WALL_Y - BALL_RADIUS).
+  private readonly ORBIT_SPEED = 0.3;
+  private readonly ORBIT_R_MIN = 1.6;
+  private readonly ORBIT_R_MAX = 1.7;
+  // Size cap keeps the worst-case 120° chord (1.6*sqrt(3)) clear of two of
+  // the largest effective footprints.
+  private readonly ORBIT_SIZE_MIN = 0.6;
+  private readonly ORBIT_SIZE_MAX = 0.95;
 
   // Whole-layout retries until every target places cleanly (no shrink, no
   // overlap risk); falls back to the least-dirty attempt when exhausted.
@@ -769,13 +788,12 @@ export class ThreeJsService implements OnDestroy {
   }
 
   /**
-   * k radii in [TARGET_MIN_RADIUS, TARGET_MAX_RADIUS], pairwise at least
-   * TARGET_MIN_SIZE_DELTA apart. Built from gaps (each >= delta, summing to
-   * <= range width) so the delta holds by construction; order is shuffled.
+   * k radii in [min, max] (defaults TARGET_MIN_RADIUS..TARGET_MAX_RADIUS),
+   * pairwise at least TARGET_MIN_SIZE_DELTA apart. Built from gaps (each
+   * >= delta, summing to <= range width) so the delta holds by construction;
+   * order is shuffled.
    */
-  private sampleRadii(k: number): number[] {
-    const min = this.TARGET_MIN_RADIUS;
-    const max = this.TARGET_MAX_RADIUS;
+  private sampleRadii(k: number, min = this.TARGET_MIN_RADIUS, max = this.TARGET_MAX_RADIUS): number[] {
     const delta = this.TARGET_MIN_SIZE_DELTA;
     const width = max - min;
     if (width < (k - 1) * delta) {
@@ -881,6 +899,7 @@ export class ThreeJsService implements OnDestroy {
       y: number,
       motion?: TargetInstance['motion'],
       fade?: TargetInstance['fade'],
+      orbit?: TargetInstance['orbit'],
     ): TargetInstance | undefined => {
       const t = this.buildTarget(radius, x, y);
       if (!t) return undefined;
@@ -888,6 +907,7 @@ export class ThreeJsService implements OnDestroy {
         t.motion = motion;
         t.envelope = this.makeEnvelope(x, y, radius, motion.ampX, motion.ampY);
       }
+      if (orbit) t.orbit = orbit;
       if (fade) t.fade = fade;
       this.targets.push(t);
       return t;
@@ -900,21 +920,26 @@ export class ThreeJsService implements OnDestroy {
 
     // Levels 2-5: random spots and sizes (never tiny, visibly varied within a
     // level) with envelope separation so targets never overlap, even mid-drift.
+    // Level 5 instead plans a rigid orbit carousel (no spot placement).
     const since = performance.now();
-    for (const item of this.planLevelLayout(def.id, since)) {
-      add(item.radius, item.x, item.y, item.motion, item.fade);
+    for (const item of this.planLevelLayout(def, since)) {
+      add(item.radius, item.x, item.y, item.motion, item.fade, item.orbit);
     }
   }
 
   /**
-   * Plan non-overlapping spots/sizes for levels 2-5. Retries the whole layout
+   * Plan non-overlapping spots/sizes for levels 2-4. Retries the whole layout
    * until every target places cleanly (no shrunk radius, no overlap-risk spot);
    * falls back to the least-dirty attempt when the retry budget runs out.
    */
-  private planLevelLayout(levelId: number, since: number): PlannedTarget[] {
+  private planLevelLayout(def: LevelDef, since: number): PlannedTarget[] {
+    const levelId = def.id;
     const count = levelId === 2 ? 2 : 3;
-    const driftCount = levelId === 3 || levelId === 5 ? 2 : 0;
-    const fadeCount = levelId === 4 ? 3 : levelId === 5 ? 1 : 0;
+    if (def.motion === 'orbit') {
+      return this.planOrbitLayout(count, since);
+    }
+    const driftCount = levelId === 3 ? 2 : 0;
+    const fadeCount = levelId === 4 ? 3 : 0;
 
     let best: PlannedTarget[] | undefined;
     let bestDirty = Infinity;
@@ -928,6 +953,35 @@ export class ThreeJsService implements OnDestroy {
       }
     }
     return best ?? [];
+  }
+
+  /**
+   * Deterministic orbit layout for level 5: targets pinned at equal angular
+   * intervals on circular orbits around the back-wall center, sharing one
+   * angular speed and direction. Equal omega makes the formation rigid, so
+   * pairwise distances stay constant and targets never cross or overlap.
+   * One randomly chosen target is the fader; it keeps its orbit slot across
+   * blinks (the orbit update keeps moving it while hidden).
+   */
+  private planOrbitLayout(count: number, since: number): PlannedTarget[] {
+    const radii = this.sampleRadii(count, this.ORBIT_SIZE_MIN, this.ORBIT_SIZE_MAX);
+    const omega = (Math.random() < 0.5 ? -1 : 1) * this.ORBIT_SPEED;
+    const phaseOffset = Math.random() * Math.PI * 2;
+    const fadeIndex = Math.floor(Math.random() * count);
+    const layout: PlannedTarget[] = [];
+    for (let i = 0; i < count; i++) {
+      const orbitRadius = this.ORBIT_R_MIN + Math.random() * (this.ORBIT_R_MAX - this.ORBIT_R_MIN);
+      const phase = phaseOffset + (i * Math.PI * 2) / count;
+      layout.push({
+        radius: radii[i],
+        x: orbitRadius * Math.cos(phase),
+        y: orbitRadius * Math.sin(phase),
+        orbit: { radius: orbitRadius, omega, phase },
+        fade: i === fadeIndex ? { phase: 'shown', since } : undefined,
+        dirty: false,
+      });
+    }
+    return layout;
   }
 
   /** One layout attempt: sample radii, then place targets in order against the
@@ -1391,14 +1445,18 @@ export class ThreeJsService implements OnDestroy {
                 f.phase = 'showing';
                 f.since = now;
                 t.group.visible = true;
-                // Reappear at a fresh spot that clears the other targets'
-                // envelopes (including drifters' full sweep boxes).
-                const others = this.targets.filter((o) => o !== t).map((o) => o.envelope);
-                const spot = this.findSpot(t.outerRadius, 0, 0, others, true);
-                t.centerX = spot.x;
-                t.centerY = spot.y;
-                t.group.position.set(spot.x, spot.y, this.BACK_WALL_Z + 0.01);
-                t.envelope = this.makeEnvelope(spot.x, spot.y, t.outerRadius, 0, 0);
+                if (!t.orbit) {
+                  // Reappear at a fresh spot that clears the other targets'
+                  // envelopes (including drifters' full sweep boxes). Orbit
+                  // faders keep their slot: the orbit branch keeps moving
+                  // them while hidden, so they reappear in motion.
+                  const others = this.targets.filter((o) => o !== t).map((o) => o.envelope);
+                  const spot = this.findSpot(t.outerRadius, 0, 0, others, true);
+                  t.centerX = spot.x;
+                  t.centerY = spot.y;
+                  t.group.position.set(spot.x, spot.y, this.BACK_WALL_Z + 0.01);
+                  t.envelope = this.makeEnvelope(spot.x, spot.y, t.outerRadius, 0, 0);
+                }
                 if (!playedShowSound) {
                   this.audio.playTargetShow();
                   playedShowSound = true;
@@ -1435,6 +1493,16 @@ export class ThreeJsService implements OnDestroy {
       haloMat.opacity = (0.06 + ((Math.sin(now * 0.003) + 1) * 0.025)) * fadeFactor;
       const pulse = 1 + Math.sin(now * 0.004) * 0.02;
       t.bullseye.scale.set(pulse, pulse, 1);
+
+      // Orbit motion (level 5): rigid carousel around the back-wall center.
+      // Runs before hit detection so centerX/centerY are current this frame.
+      if (t.orbit) {
+        const theta = t.orbit.phase + t.orbit.omega * nowSec;
+        t.centerX = t.orbit.radius * Math.cos(theta);
+        t.centerY = t.orbit.radius * Math.sin(theta);
+        t.group.position.x = t.centerX;
+        t.group.position.y = t.centerY;
+      }
 
       // Drift motion: slow sinusoidal movement clamped to the play area
       // (the same bounds the placement envelopes use).
