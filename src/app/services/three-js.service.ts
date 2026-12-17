@@ -244,15 +244,22 @@ export class ThreeJsService implements OnDestroy {
     0x66ff33, // lime
   ];
 
+  // Depth→scene-Z mapping: hand 1.05 m from camera → near (2.2), 0.45 m → far (-1.2).
+  // Narrow band = high sensitivity: small hand movements produce visible Z motion.
+  // DEPTH_NEAR_Z stays ~0.8 units in front of the camera (z = 3) so natural
+  // perspective can't blow the ball up or clip it against the near plane.
+  private readonly DEPTH_NEAR_M = 0.45;
+  private readonly DEPTH_FAR_M = 1.05;
+  private readonly DEPTH_NEAR_Z = 2.2;
+  private readonly DEPTH_FAR_Z = -1.2;
+  // Normalized depth whose mapped scene Z equals the old spawn position (z = 1.5)
+  private readonly BALL_SPAWN_NORM_Z = (2.2 - 1.5) / 3.4;
+
   // Ball grab state
   private ballGrabbed = false;
   private ballNormalizedX = 0.5; // Start center X
   private ballNormalizedY = 0.7; // Lower value for bottom, but visible
-  private ballNormalizedZ = 0.357; // Normalized depth 0 (near) .. 1 (far); spawn value maps to z = 1.5
-  // Perspective compensation while grabbed: world scale grows with camera
-  // distance so the ball's apparent (screen) size stays at the spawn size
-  // even when the hand moves it near/far in depth. Reset to 1 on release.
-  private grabScale = 1;
+  private ballNormalizedZ = this.BALL_SPAWN_NORM_Z; // Normalized depth 0 (near) .. 1 (far); spawn value maps to z = 1.5
 
   // Velocity tracking for throw mechanics (ball's scene-space positions while grabbed)
   private velocityTracker: VelocityTracker = {
@@ -283,14 +290,6 @@ export class ThreeJsService implements OnDestroy {
   // Forward-assist ramp rate: Z velocity accelerates gently toward MIN_Z_VELOCITY
   // instead of snapping, so a released ball keeps its natural initial motion.
   private readonly FORWARD_ASSIST_ACCEL = 0.006;
-  // Depth→scene-Z mapping: hand 0.45 m from camera → near (3.0), 1.05 m → far (-1.2).
-  // Narrow band = high sensitivity: small hand movements produce visible Z motion.
-  private readonly DEPTH_NEAR_M = 0.45;
-  private readonly DEPTH_FAR_M = 1.05;
-  private readonly DEPTH_NEAR_Z = 3.0;
-  private readonly DEPTH_FAR_Z = -1.2;
-  // Normalized depth whose mapped scene Z equals the old spawn position (z = 1.5)
-  private readonly BALL_SPAWN_NORM_Z = (3.0 - 1.5) / 4.2;
   private readonly BACK_WALL_Z = -4.5; // Z position of back wall (inside the box)
   private readonly FRONT_WALL_Z = 4.5; // Z position of front wall
   private readonly SIDE_WALL_X = 2.8; // X boundary
@@ -1650,7 +1649,6 @@ export class ThreeJsService implements OnDestroy {
     };
     this.ballGrabbed = false;
     this.nonGrabFrames = 0;
-    this.grabScale = 1;
     this.ballDissolving = false;
     this.dissolveProgress = 0;
     this.clearTrail();
@@ -1793,26 +1791,19 @@ export class ThreeJsService implements OnDestroy {
 
   private applyBallDeform(): void {
     if (!this.ball || this.ballDissolving) return; // dissolve owns the scale while it runs
-    // After a release the grab size-compensation eases back to 1 instead of
-    // snapping, so the ball doesn't visibly shrink at the release instant.
-    if (!this.ballGrabbed && this.grabScale !== 1) {
-      this.grabScale += (1 - this.grabScale) * 0.15;
-      if (Math.abs(this.grabScale - 1) < 0.005) this.grabScale = 1;
-    }
-    const s = this.grabScale;
     if (this.deformDecay > 0) {
       this.deformDecay -= 1;
       const t = this.deformDecay / 9;
       const d = this.deformAmount * t * t; // ease-out
       if (this.deformAxis === 2) {
-        this.ball.scale.set((1 - d * 0.5) * s, (1 - d * 0.5) * s, (1 + d) * s);
+        this.ball.scale.set(1 - d * 0.5, 1 - d * 0.5, 1 + d);
       } else if (this.deformAxis === 0) {
-        this.ball.scale.set((1 + d) * s, (1 - d * 0.5) * s, (1 - d * 0.5) * s);
+        this.ball.scale.set(1 + d, 1 - d * 0.5, 1 - d * 0.5);
       } else {
-        this.ball.scale.set((1 - d * 0.5) * s, (1 + d) * s, (1 - d * 0.5) * s);
+        this.ball.scale.set(1 - d * 0.5, 1 + d, 1 - d * 0.5);
       }
     } else {
-      this.ball.scale.setScalar(s);
+      this.ball.scale.setScalar(1);
     }
   }
 
@@ -1988,8 +1979,8 @@ export class ThreeJsService implements OnDestroy {
     this.ballNormalizedX += (x - this.ballNormalizedX) * smoothing;
     this.ballNormalizedY += (y - this.ballNormalizedY) * smoothing;
     if (depthM !== null) {
-      // 0 = hand at DEPTH_NEAR_M (ball near camera), 1 = at DEPTH_FAR_M (ball at back)
-      const normDepth = Math.max(0, Math.min(1, (depthM - this.DEPTH_NEAR_M) / (this.DEPTH_FAR_M - this.DEPTH_NEAR_M)));
+      // 0 = hand at DEPTH_FAR_M (ball near camera, larger), 1 = at DEPTH_NEAR_M (ball at back, smaller)
+      const normDepth = Math.max(0, Math.min(1, (this.DEPTH_FAR_M - depthM) / (this.DEPTH_FAR_M - this.DEPTH_NEAR_M)));
       // Z follows faster than x/y so depth motion reads clearly on screen
       this.ballNormalizedZ += (normDepth - this.ballNormalizedZ) * 0.6;
     }
@@ -2003,11 +1994,6 @@ export class ThreeJsService implements OnDestroy {
     this.ball.position.x = posX;
     this.ball.position.y = posY;
     this.ball.position.z = z;
-
-    // Keep the apparent size constant: world scale proportional to camera distance
-    const spawnZ = this.DEPTH_NEAR_Z + (this.DEPTH_FAR_Z - this.DEPTH_NEAR_Z) * this.BALL_SPAWN_NORM_Z;
-    const dist = Math.max(0.2, this.cameraBase.z - z);
-    this.grabScale = Math.max(0.15, Math.min(2.5, dist / (this.cameraBase.z - spawnZ)));
   }
 
   /** Check if ball is currently grabbed */
@@ -2051,7 +2037,6 @@ export class ThreeJsService implements OnDestroy {
     };
     this.ballGrabbed = false;
     this.nonGrabFrames = 0;
-    this.grabScale = 1;
     this.ballDissolving = false;
     this.dissolveProgress = 0;
 
@@ -2195,7 +2180,6 @@ export class ThreeJsService implements OnDestroy {
     this.velocityTracker.positions = [];
     this.ballGrabbed = false;
     this.nonGrabFrames = 0;
-    this.grabScale = 1;
     this.trauma = 0;
     this.timeScale = 1;
     this.hitStopHold = 0;
