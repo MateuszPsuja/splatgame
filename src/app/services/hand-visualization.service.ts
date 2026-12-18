@@ -1,5 +1,5 @@
 import { Injectable } from '@angular/core';
-import { HandDetectionResult, HandLandmark, GestureType } from '../models/hand-detection.types';
+import { HandDetectionResult, HandLandmark, GestureType, Handedness } from '../models/hand-detection.types';
 
 // Pairs of landmark indices to draw skeleton lines
 const HAND_CONNECTIONS: Array<[number, number]> = [
@@ -54,7 +54,7 @@ export class HandVisualizationService {
     this.ctx = null;
   }
 
-  render(results: HandDetectionResult[], video: HTMLVideoElement): void {
+  render(results: HandDetectionResult[], video: HTMLVideoElement, preferred: Handedness = 'RIGHT'): void {
     if (!this.ctx) return;
     const ctx = this.ctx;
     ctx.save();
@@ -66,9 +66,9 @@ export class HandVisualizationService {
     // Draw detection area boundary (no-op by default)
     this.drawDetectionArea(ctx, canvasW, canvasH);
 
-    // Render only right-hand icons on the main scene overlay
-    const rightHands = results.filter(r => r.handedness === 'RIGHT');
-    rightHands.forEach(result => {
+    // Render only the preferred hand's icon on the main scene overlay
+    const activeHands = results.filter(r => r.handedness === preferred);
+    activeHands.forEach(result => {
       this.drawHandOutline(ctx, result.landmarks, canvasW, canvasH, result.handedness, result.gesture);
     });
 

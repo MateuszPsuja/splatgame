@@ -69,6 +69,11 @@
       <button class="btn-icon" (click)="toggleAudio()" [attr.aria-label]="audio.isMuted ? 'Unmute sound' : 'Mute sound'" [title]="audio.isMuted ? 'Unmute sound' : 'Mute sound'">
         <ng-container *ngTemplateOutlet="soundIcon"></ng-container>
       </button>
+      <button class="btn-icon" (click)="togglePreferredHand()"
+        [attr.aria-label]="preferredHand() === 'RIGHT' ? 'Using right hand. Switch to left hand' : 'Using left hand. Switch to right hand'"
+        [title]="preferredHand() === 'RIGHT' ? 'Using right hand — click to use left hand' : 'Using left hand — click to use right hand'">
+        🤚
+      </button>
       <div class="collapsed-metrics">
         <span title="FPS">{{ metrics().fps }}</span>
         <span title="Hands">🖐 {{ metrics().hands }}</span>
@@ -84,6 +89,12 @@
             <button class="btn btn--block" (click)="toggleAudio()" [attr.aria-label]="audio.isMuted ? 'Unmute sound' : 'Mute sound'" [title]="audio.isMuted ? 'Unmute sound' : 'Mute sound'">
               <ng-container *ngTemplateOutlet="soundIcon"></ng-container>
               <span>{{ audio.isMuted ? 'Unmute' : 'Sound' }}</span>
+            </button>
+            <button class="btn btn--block" (click)="togglePreferredHand()"
+              [attr.aria-label]="preferredHand() === 'RIGHT' ? 'Using right hand. Switch to left hand' : 'Using left hand. Switch to right hand'"
+              [title]="preferredHand() === 'RIGHT' ? 'Using right hand — click to use left hand' : 'Using left hand — click to use right hand'">
+              🤚
+              <span>{{ preferredHand() === 'RIGHT' ? 'Right hand' : 'Left hand' }}</span>
             </button>
           </div>
 

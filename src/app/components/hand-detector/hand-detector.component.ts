@@ -6,7 +6,7 @@ import { MediapipeService } from '../../services/mediapipe.service';
 import { HandVisualizationService } from '../../services/hand-visualization.service';
 import { ScorePopup, ThreeJsService } from '../../services/three-js.service';
 import { AudioService } from '../../services/audio.service';
-import { FrameMetrics, HandDetectionResult } from '../../models/hand-detection.types';
+import { FrameMetrics, HandDetectionResult, Handedness } from '../../models/hand-detection.types';
 import { LEVELS } from '../../models/level.types';
 
 /** A transient "+N ×M" DOM popup anchored to an impact's screen position. */
@@ -38,6 +38,7 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
 
   readonly metrics = signal<FrameMetrics>({ fps: 0, latencyMs: 0, hands: 0 });
   readonly detectionSamples = signal<HandDetectionResult[]>([]);
+  readonly preferredHand = signal<Handedness>('RIGHT');
   readonly lives = [0, 1, 2, 3, 4];
   score = 0;
   // Start misses as a countdown from 5
@@ -106,6 +107,10 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
 
   toggleSidebar(): void {
     this.sidebarCollapsed = !this.sidebarCollapsed;
+  }
+
+  togglePreferredHand(): void {
+    this.preferredHand.update(h => (h === 'RIGHT' ? 'LEFT' : 'RIGHT'));
   }
   private lastFrameTime = performance.now();
   private destroy$ = new Subject<void>();
@@ -415,12 +420,16 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
     // Update camera overlay with skeleton (dots and lines)
     this.visualizer.renderSkeleton(results, video);
 
-    // Update hand overlay on 3D scene with icon (render all detected hands)
-    this.handVisualizer?.render(results, video);
+    // Update hand overlay on 3D scene with icon (preferred hand only)
+    this.handVisualizer?.render(results, video, this.preferredHand());
     this.overlaySum += performance.now() - stageMark;
 
-    // Prefer RIGHT hand for interaction, but fall back to the first detected hand (supports left-hand users)
-    const primaryHand = results.find(h => h.handedness === 'RIGHT') ?? results[0];
+    // Right preferred (with fallback to the first detected hand); left mode is strict —
+    // the right hand is never registered while it's active.
+    const preferred = this.preferredHand();
+    const primaryHand = preferred === 'RIGHT'
+      ? (results.find(h => h.handedness === 'RIGHT') ?? results[0])
+      : results.find(h => h.handedness === 'LEFT');
     this.updateStartGesture(primaryHand, now);
     if (primaryHand && !this.previewingStartGesture && this.roundActive) {
       // Calculate bounding box center of all hand landmarks (x/y only; depth
@@ -441,9 +450,9 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
 
       const isGrabbing = primaryHand.gesture === 'GRAB';
       // Pass bounding box center coordinates - let three.js handle the mapping
-      // Pass whether this is a right hand so threeJs can handle handedness if needed
-      const isRight = primaryHand.handedness === 'RIGHT';
-      this.threeJs.updateBall(centerX, centerY, primaryHand.depthM, isGrabbing, isRight);
+      // Pass whether this is the active (preferred) hand so threeJs can gate grabbing
+      const isActiveHand = primaryHand.handedness === preferred;
+      this.threeJs.updateBall(centerX, centerY, primaryHand.depthM, isGrabbing, isActiveHand);
       this.handLostAt = 0;
     } else if (this.threeJs.isBallGrabbed()) {
       // Hand vanished while holding the ball: drop it after a grace period so

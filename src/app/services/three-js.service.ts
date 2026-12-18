@@ -1248,11 +1248,11 @@ export class ThreeJsService implements OnDestroy {
 
   /** Update ball based on hand position and grab state. depthM is the estimated
    *  hand distance from the camera in meters (null = hold the previous depth). */
-  updateBall(handX: number, handY: number, depthM: number | null, isGrabbing: boolean, isRightHand: boolean): void {
+  updateBall(handX: number, handY: number, depthM: number | null, isGrabbing: boolean, isActiveHand: boolean): void {
     if (!this.ball) return;
 
-    // Only right hand can grab
-    if (!isRightHand) {
+    // Only the active (preferred) hand can grab
+    if (!isActiveHand) {
       return;
     }
 
