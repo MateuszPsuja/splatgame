@@ -77,12 +77,6 @@
   line-height: 1.5;
 }
 
-.popup-content .hint {
-  margin: 0 0 1.25rem 0;
-  color: #9b9b9b;
-  font-size: 0.85rem;
-}
-
 .how-to { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; margin: 1.45rem 0 1.35rem; text-align: left; }
 .how-to div { min-width: 0; padding: 0.7rem 0.35rem 0.65rem 0.55rem; border-left: 2px solid #55f7de; background: rgba(255,255,255,0.035); }
 .how-to div:nth-child(2) { border-color: #d9ff50; }

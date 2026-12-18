@@ -1,4 +1,4 @@
-import { Injectable, NgZone } from '@angular/core';
+import { Injectable } from '@angular/core';
 import { BehaviorSubject, Observable } from 'rxjs';
 
 interface CameraState {
@@ -19,8 +19,6 @@ export class CameraService {
   /** Detection width cap: MediaPipe inference runs on this canvas, not the full camera frame.
    *  Landmarks are normalized (0..1), so downstream coordinate math is unaffected. */
   private static readonly DETECT_WIDTH = 640;
-
-  constructor(private readonly zone: NgZone) {}
 
   async start(video: HTMLVideoElement): Promise<void> {
     if (this.stream) {
@@ -84,13 +82,4 @@ export class CameraService {
     this.stateSubject.next({ running: false });
   }
 
-  /** Execute fn inside Angular zone once video metadata is ready. */
-  onReady(video: HTMLVideoElement, fn: () => void): void {
-    const handler = (): void => this.zone.run(fn);
-    if (video.readyState >= HTMLMediaElement.HAVE_METADATA) {
-      handler();
-      return;
-    }
-    video.onloadedmetadata = handler;
-  }
 }

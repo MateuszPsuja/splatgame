@@ -37,7 +37,6 @@ export class AudioService {
   private selectedVoice?: SpeechSynthesisVoice;
   private voicesResolved = false;
   private speechPrimed = false;
-  private currentUtterance?: SpeechSynthesisUtterance;
 
   constructor() {
     this.restoreSettings();
@@ -462,7 +461,6 @@ export class AudioService {
       utterance.rate = rate;
       utterance.pitch = 1.05;
       utterance.volume = this.volume;
-      this.currentUtterance = utterance;
       window.speechSynthesis.speak(utterance);
     } catch {
       // Speech is best-effort; SFX and music still play.

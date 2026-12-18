@@ -2,7 +2,6 @@ export interface HandLandmark {
   x: number; // normalized 0-1
   y: number; // normalized 0-1
   z: number; // depth
-  visibility: number; // confidence 0-1
 }
 
 export type Handedness = 'LEFT' | 'RIGHT';

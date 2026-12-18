@@ -1,4 +1,4 @@
-import { Injectable, Signal, signal } from '@angular/core';
+import { Injectable, signal } from '@angular/core';
 import { ScoreEntry } from '../models/score.types';
 
 @Injectable({ providedIn: 'root' })
@@ -9,8 +9,6 @@ export class ScoreService {
 
   private readonly scoresState = signal<ScoreEntry[]>([]);
   private playerNameValue = '';
-
-  readonly scores: Signal<ScoreEntry[]> = this.scoresState.asReadonly();
 
   constructor() {
     this.restoreScores();

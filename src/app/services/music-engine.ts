@@ -83,11 +83,6 @@ export class SynthwaveMusicEngine {
     if (this.nextNoteTime < now) this.nextNoteTime = now + 0.02;
   }
 
-  dispose(): void {
-    this.stop();
-    this.output.disconnect();
-  }
-
   private schedule = (): void => {
     if (!this.running) return;
     if (this.ctx.state !== 'running') {

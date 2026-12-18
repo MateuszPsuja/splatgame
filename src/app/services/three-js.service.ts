@@ -140,6 +140,15 @@ export interface ScorePopup {
   bullseye: boolean;
 }
 
+/** Shared fullscreen-quad vertex shader for the post-processing ShaderPass chain. */
+const POST_VERTEX_SHADER = /* glsl */ `
+  varying vec2 vUv;
+  void main() {
+    vUv = uv;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }
+`;
+
 @Injectable({ providedIn: 'root' })
 export class ThreeJsService implements OnDestroy {
   private renderer?: THREE.WebGLRenderer;
@@ -148,9 +157,7 @@ export class ThreeJsService implements OnDestroy {
   // Canvas the live renderer is attached to; lets init() skip a full
   // dispose/rebuild when called repeatedly on the same canvas.
   private canvas?: HTMLCanvasElement;
-  private animationId?: number;
   private ball?: THREE.Mesh;
-  private cube?: THREE.Mesh;
   private splats: SplatEntry[] = [];
   private impactRings: ImpactRing[] = [];
   private resizeObserver?: ResizeObserver;
@@ -240,7 +247,6 @@ export class ThreeJsService implements OnDestroy {
   readonly ballGrabbed$ = new Subject<void>();
   readonly ballThrown$ = new Subject<void>();
   readonly scorePopup$ = new Subject<ScorePopup>();
-  readonly streak$ = new Subject<number>();
   private currentBallColor = 0xff3366;
   private ballDissolving = false;
   private dissolveProgress = 0;
@@ -292,13 +298,9 @@ export class ThreeJsService implements OnDestroy {
   };
 
   // Physics constants
-  private readonly THROW_SCALE = 1.0; // Scene-space velocity is already in units/frame
-  private readonly THROW_SPEED_CUT = 1.0; // Full release velocity (no slowdown)
   private readonly MAX_THROW_SPEED = 0.32; // Per-axis cap, units/frame
-  private readonly DAMPING = 0.995; // Velocity damping per frame (matches Z so ball keeps thrown direction)
-  private readonly DAMPING_Z = 0.995; // Less damping on Z to ensure ball reaches back wall
+  private readonly DAMPING = 0.995; // Velocity damping per frame
   private readonly GRAVITY = 0.0004; // Weaker gravity for floatier arcs
-  private readonly MIN_VELOCITY = 0.001; // Stop threshold
   private readonly MIN_Z_VELOCITY = -0.06; // Minimum Z velocity to ensure ball reaches back wall
   // Forward-assist ramp rate: Z velocity accelerates gently toward MIN_Z_VELOCITY
   // instead of snapping, so a released ball keeps its natural initial motion.
@@ -376,9 +378,9 @@ export class ThreeJsService implements OnDestroy {
     (renderer as any).outputEncoding = (THREE as any).sRGBEncoding;
 
     const scene = new THREE.Scene();
-    scene.background = ThreeJsService.toLinearColor(0x070a14);
+    scene.background = this.moodColor.clone();
     scene.fog = new THREE.FogExp2(0x070a14, 0.055);
-    scene.fog.color = ThreeJsService.toLinearColor(0x070a14);
+    scene.fog.color = this.moodColor.clone();
       // Make scene available to helper methods before further setup
       this.scene = scene;
 
@@ -443,13 +445,7 @@ export class ThreeJsService implements OnDestroy {
         uniforms: {
           tDiffuse: { value: null },
         },
-        vertexShader: /* glsl */ `
-          varying vec2 vUv;
-          void main() {
-            vUv = uv;
-            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-          }
-        `,
+        vertexShader: POST_VERTEX_SHADER,
         fragmentShader: /* glsl */ `
           uniform sampler2D tDiffuse;
           varying vec2 vUv;
@@ -485,13 +481,7 @@ export class ThreeJsService implements OnDestroy {
         tDiffuse: { value: null },
         uDarkness: { value: 0.65 },
       },
-      vertexShader: /* glsl */ `
-        varying vec2 vUv;
-        void main() {
-          vUv = uv;
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-        }
-      `,
+      vertexShader: POST_VERTEX_SHADER,
       fragmentShader: /* glsl */ `
         uniform sampler2D tDiffuse;
         uniform float uDarkness;
@@ -518,13 +508,7 @@ export class ThreeJsService implements OnDestroy {
         tDiffuse: { value: null },
         uAmp: { value: 2.0 / 255.0 },
       },
-      vertexShader: /* glsl */ `
-        varying vec2 vUv;
-        void main() {
-          vUv = uv;
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-        }
-      `,
+      vertexShader: POST_VERTEX_SHADER,
       fragmentShader: /* glsl */ `
         uniform sampler2D tDiffuse;
         uniform float uAmp;
@@ -552,42 +536,37 @@ export class ThreeJsService implements OnDestroy {
     );
   }
 
-  /** Swap the composer's 8-bit buffers for half-float ones: dark linear wall values only occupy a handful of 8-bit code values, so the light gradient quantizes into wide visible rings before gamma runs. Half-float keeps it continuous until the final dithered 8-bit canvas write. */
+  /**
+   * Recreate a render target as half-float. Dark linear wall values only occupy a handful of
+   * 8-bit code values, so the light gradient quantizes into wide visible rings before gamma
+   * runs; half-float keeps it continuous until the final dithered 8-bit canvas write.
+   */
+  private toHalfFloatTarget(source: THREE.WebGLRenderTarget, noMipmaps = false): THREE.WebGLRenderTarget {
+    const next = new THREE.WebGLRenderTarget(source.width, source.height, {
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      format: THREE.RGBAFormat,
+      type: THREE.HalfFloatType,
+    });
+    next.texture.name = source.texture.name;
+    if (noMipmaps) next.texture.generateMipmaps = false;
+    source.dispose();
+    return next;
+  }
+
+  /** Swap the composer's 8-bit buffers for half-float ones. */
   private upgradeComposerBuffers(composer: EffectComposer): void {
-    const toHalfFloat = (source: THREE.WebGLRenderTarget): THREE.WebGLRenderTarget => {
-      const target = new THREE.WebGLRenderTarget(source.width, source.height, {
-        minFilter: THREE.LinearFilter,
-        magFilter: THREE.LinearFilter,
-        format: THREE.RGBAFormat,
-        type: THREE.HalfFloatType,
-      });
-      target.texture.name = source.texture.name;
-      source.dispose();
-      return target;
-    };
-    composer.renderTarget1 = toHalfFloat(composer.renderTarget1);
-    composer.renderTarget2 = toHalfFloat(composer.renderTarget2);
+    composer.renderTarget1 = this.toHalfFloatTarget(composer.renderTarget1);
+    composer.renderTarget2 = this.toHalfFloatTarget(composer.renderTarget2);
     composer.writeBuffer = composer.renderTarget1;
     composer.readBuffer = composer.renderTarget2;
   }
 
   /** Recreate UnrealBloomPass's 8-bit bright pass and mip chain as half-float so the halo gradient stays continuous. */
   private upgradeBloomTargets(bloom: UnrealBloomPass): void {
-    const toHalfFloat = (target: THREE.WebGLRenderTarget): THREE.WebGLRenderTarget => {
-      const next = new THREE.WebGLRenderTarget(target.width, target.height, {
-        minFilter: THREE.LinearFilter,
-        magFilter: THREE.LinearFilter,
-        format: THREE.RGBAFormat,
-        type: THREE.HalfFloatType,
-      });
-      next.texture.name = target.texture.name;
-      next.texture.generateMipmaps = false;
-      target.dispose();
-      return next;
-    };
-    bloom.renderTargetBright = toHalfFloat(bloom.renderTargetBright);
-    bloom.renderTargetsHorizontal = bloom.renderTargetsHorizontal.map(toHalfFloat);
-    bloom.renderTargetsVertical = bloom.renderTargetsVertical.map(toHalfFloat);
+    bloom.renderTargetBright = this.toHalfFloatTarget(bloom.renderTargetBright, true);
+    bloom.renderTargetsHorizontal = bloom.renderTargetsHorizontal.map((t) => this.toHalfFloatTarget(t, true));
+    bloom.renderTargetsVertical = bloom.renderTargetsVertical.map((t) => this.toHalfFloatTarget(t, true));
   }
 
   /** Keep renderer/camera in sync with the canvas layout size. */
@@ -1200,13 +1179,10 @@ export class ThreeJsService implements OnDestroy {
     this.intro = undefined;
   }
 
-  private createBall(scene: THREE.Scene, color?: number): void {
+  private createBall(scene: THREE.Scene): void {
     // Pick a random color, different from current if possible
-    if (color === undefined) {
-      const availableColors = this.BALL_COLORS.filter(c => c !== this.currentBallColor);
-      color = availableColors[Math.floor(Math.random() * availableColors.length)];
-    }
-    this.currentBallColor = color;
+    const availableColors = this.BALL_COLORS.filter(c => c !== this.currentBallColor);
+    this.currentBallColor = availableColors[Math.floor(Math.random() * availableColors.length)];
 
     const geometry = new THREE.SphereGeometry(this.BALL_RADIUS, 32, 32); // Use BALL_RADIUS
     const material = new THREE.MeshPhysicalMaterial({
@@ -1231,11 +1207,6 @@ export class ThreeJsService implements OnDestroy {
     this.ball = ball;
     this.ballDissolving = false;
     this.dissolveProgress = 0;
-  }
-
-  /** Get ball position in normalized coords */
-  getBallPosition(): { x: number; y: number } {
-    return { x: this.ballNormalizedX, y: this.ballNormalizedY };
   }
 
   /** Check if hand is close enough to ball to grab it (x,y only) */
@@ -1345,7 +1316,7 @@ export class ThreeJsService implements OnDestroy {
       const dt = (last.time - first.time) / 1000; // seconds
       if (dt > 0.001 && first !== last) {
         // Scene units per second → per-frame (matches position += velocity * timeScale)
-        const scale = (this.THROW_SCALE * this.THROW_SPEED_CUT) / (dt * 60);
+        const scale = 1 / (dt * 60);
         vx = (last.x - first.x) * scale;
         vy = (last.y - first.y) * scale;
         vz = (last.z - first.z) * scale;
@@ -1524,7 +1495,7 @@ export class ThreeJsService implements OnDestroy {
         const ease = Math.pow(ft, 0.4);
         const scale = 1 + 0.6 * ease;
         t.ring.scale.set(scale, scale, 1);
-        ringMat.color.copy(t.ringBaseColor.clone().lerp(this.flashColor, 0.9 * ease));
+        ringMat.color.copy(this.scratchColor.copy(t.ringBaseColor).lerp(this.flashColor, 0.9 * ease));
         t.hitFlashProgress -= 0.04;
         if (t.hitFlashProgress <= 0) {
           t.hitFlashProgress = 0;
@@ -1562,7 +1533,7 @@ export class ThreeJsService implements OnDestroy {
 
       if (this.dissolveProgress >= 1) {
         // Dissolve complete - remove old ball and spawn new one
-        this.spawnNewBall();
+        this.rebuildBall();
       }
       return;
     }
@@ -1591,10 +1562,10 @@ export class ThreeJsService implements OnDestroy {
     // Apply gravity (ball falls down over time)
     this.ballPhysics.velocityY -= this.GRAVITY * ts;
 
-    // Apply damping (air resistance) - less on Z axis to ensure ball reaches back
+    // Apply damping (air resistance)
     this.ballPhysics.velocityX *= this.DAMPING;
     this.ballPhysics.velocityY *= this.DAMPING;
-    this.ballPhysics.velocityZ *= this.DAMPING_Z;
+    this.ballPhysics.velocityZ *= this.DAMPING;
 
     // Forward assist ramps in gently so a released ball keeps its natural
     // motion instead of snapping to a constant backward speed.
@@ -1724,51 +1695,6 @@ export class ThreeJsService implements OnDestroy {
     }
   }
 
-  /** Spawn a new ball at default position with a different random color */
-  private spawnNewBall(): void {
-    if (!this.scene || !this.ball) return;
-
-    // Remove old ball
-    this.scene.remove(this.ball);
-    this.ball.geometry.dispose();
-    if (this.ball.material instanceof THREE.Material) {
-      this.ball.material.dispose();
-    }
-    this.ball = undefined;
-
-    // Reset position to default (spawn depth maps to the old z = 1.5 spawn point)
-    this.ballNormalizedX = 0.5;
-    this.ballNormalizedY = 0.7; // Lower value for bottom, but visible
-    this.ballNormalizedZ = this.BALL_SPAWN_NORM_Z;
-
-    // Reset physics
-    this.ballPhysics = {
-      velocityX: 0,
-      velocityY: 0,
-      velocityZ: 0,
-      isFlying: false,
-    };
-    this.ballGrabbed = false;
-    this.nonGrabFrames = 0;
-    this.ballDissolving = false;
-    this.dissolveProgress = 0;
-    this.clearTrail();
-    this.deformDecay = 0;
-
-    // Create new ball with different color
-    this.createBall(this.scene);
-  }
-
-  /** Sync normalized coordinates from ball's current 3D position */
-  private syncNormalizedFromBallPosition(): void {
-    if (!this.ball) return;
-    
-    // Reverse mapping from scene coords to normalized coords
-    this.ballNormalizedX = (this.ball.position.x / 6) + 0.5;
-    this.ballNormalizedY = 0.5 - (this.ball.position.y / 4.5);
-    this.ballNormalizedZ = Math.max(0, Math.min(1, (this.DEPTH_NEAR_Z - this.ball.position.z) / (this.DEPTH_NEAR_Z - this.DEPTH_FAR_Z)));
-  }
-
   /** Create a paint splat on the back wall (one shader quad + impact particles). */
   private createSplat(x: number, y: number, color: number, miss: boolean, bullseye: boolean): void {
     if (!this.scene || !this.splatGeometry) return;
@@ -1860,7 +1786,6 @@ export class ThreeJsService implements OnDestroy {
   /** Sync the streak from the game component so visuals can react to it. */
   setStreak(streak: number): void {
     this.streak = Math.max(0, streak);
-    this.streak$.next(this.streak);
   }
 
   /** Bullseye hit-stop: brief slow-motion, then ramp back to full speed. */
@@ -2102,21 +2027,11 @@ export class ThreeJsService implements OnDestroy {
     return this.ballGrabbed;
   }
 
-  /** Check if ball is currently flying (thrown) */
-  isBallFlying(): boolean {
-    return this.ballPhysics.isFlying;
-  }
-
-  /** Get ball physics state for debugging/UI */
-  getBallPhysicsState(): { velocityX: number; velocityY: number; velocityZ: number; isFlying: boolean } {
-    return { ...this.ballPhysics };
-  }
-
-  /** Reset ball to starting position with a new random color */
-  resetBall(): void {
+  /** Rebuild the ball at the spawn position with a fresh random color. */
+  private rebuildBall(): void {
     if (!this.scene) return;
 
-    // Remove old ball if exists
+    // Remove old ball if present
     if (this.ball) {
       this.scene.remove(this.ball);
       this.ball.geometry.dispose();
@@ -2125,7 +2040,8 @@ export class ThreeJsService implements OnDestroy {
       }
       this.ball = undefined;
     }
-    
+
+    // Reset spawn position and physics
     this.ballNormalizedX = 0.5;
     this.ballNormalizedY = 0.7; // Lower value for bottom, but visible
     this.ballNormalizedZ = this.BALL_SPAWN_NORM_Z;
@@ -2143,18 +2059,22 @@ export class ThreeJsService implements OnDestroy {
 
     // Reset transient impact FX so a fresh ball starts clean
     this.clearTrail();
+    this.deformDecay = 0;
+
+    this.createBall(this.scene);
+  }
+
+  /** Reset ball to starting position with a new random color. */
+  resetBall(): void {
     this.trauma = 0;
     this.timeScale = 1;
     this.hitStopHold = 0;
     this.hitStopRamp = 0;
-    this.deformDecay = 0;
-
-    // Create new ball with different color
-    this.createBall(this.scene);
+    this.rebuildBall();
   }
 
-  /** Render a single frame (called from external animation loop) */
-  render(loop: () => void): void {
+  /** Advance physics and render a single frame. */
+  render(): void {
     if (!this.renderer || !this.scene || !this.camera) {
       return;
     }
@@ -2162,16 +2082,11 @@ export class ThreeJsService implements OnDestroy {
     // Update ball physics each frame
     this.updatePhysics();
 
-    loop();
     if (this.composer) {
       this.composer.render();
     } else {
       this.renderer.render(this.scene, this.camera);
     }
-  }
-
-  add(object: THREE.Object3D): void {
-    this.scene?.add(object);
   }
 
   resize(width: number, height: number): void {
@@ -2204,11 +2119,6 @@ export class ThreeJsService implements OnDestroy {
   }
 
   dispose(): void {
-    if (this.animationId) {
-      cancelAnimationFrame(this.animationId);
-      this.animationId = undefined;
-    }
-
     this.resizeObserver?.disconnect();
     this.resizeObserver = undefined;
 
@@ -2269,7 +2179,6 @@ export class ThreeJsService implements OnDestroy {
     this.camera = undefined;
     this.canvas = undefined;
     this.ball = undefined;
-    this.cube = undefined;
 
     // Reset physics + FX state
     this.ballPhysics = {

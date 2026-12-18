@@ -79,7 +79,6 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
   roundActive = false;
   sidebarCollapsed = true; // start minimized
   showDebugPanel = false; // hide camera/debug column by default
-  showRightColumn = true; // keep right column rendered but collapsed
   private previewingStartGesture = false;
   private startGestureBeganAt: number | null = null;
   private startGestureLastSeenAt: number | null = null;
@@ -112,7 +111,6 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
   togglePreferredHand(): void {
     this.preferredHand.update(h => (h === 'RIGHT' ? 'LEFT' : 'RIGHT'));
   }
-  private lastFrameTime = performance.now();
   private destroy$ = new Subject<void>();
 
   constructor(
@@ -184,15 +182,6 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
     this.renderPreview();
   }
 
-  async start(): Promise<void> {
-    try {
-      if (!this.running) await this.prepareTracking();
-      this.startRound();
-    } catch (error) {
-      this.startError.emit(this.describeStartError(error));
-    }
-  }
-
   /** Derive a user-friendly message from a failed tracking start-up. */
   describeStartError(error: unknown): string {
     const friendly = 'Camera access was denied or unavailable. Check browser permissions and try again.';
@@ -201,6 +190,14 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
     if (serviceMessage) return serviceMessage;
     if (error instanceof Error && error.message) return error.message;
     return friendly;
+  }
+
+  /** Clear any in-progress start-gesture hold and reset its timer. */
+  private resetStartGesture(): void {
+    this.previewingStartGesture = false;
+    this.startGestureBeganAt = null;
+    this.startGestureLastSeenAt = null;
+    this.startGestureArmedAt = 0;
   }
 
   /** Enables camera tracking behind the intro card; a held open palm starts the round. */
@@ -218,10 +215,7 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
 
   /** Clears a start-gesture preview without starting a round (e.g. returning to the name form). */
   disarmGestureStart(): void {
-    this.previewingStartGesture = false;
-    this.startGestureBeganAt = null;
-    this.startGestureLastSeenAt = null;
-    this.startGestureArmedAt = 0;
+    this.resetStartGesture();
     this.playGestureProgress.emit(0);
   }
 
@@ -229,10 +223,7 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
   startRound(): void {
     if (!this.running) return;
     this.roundActive = true;
-    this.previewingStartGesture = false;
-    this.startGestureBeganAt = null;
-    this.startGestureLastSeenAt = null;
-    this.startGestureArmedAt = 0;
+    this.resetStartGesture();
     this.playGestureProgress.emit(0);
     this.score = 0;
     this.misses = 5;
@@ -282,10 +273,7 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
 
   endRound(): void {
     this.roundActive = false;
-    this.previewingStartGesture = false;
-    this.startGestureBeganAt = null;
-    this.startGestureLastSeenAt = null;
-    this.startGestureArmedAt = 0;
+    this.resetStartGesture();
     this.playGestureProgress.emit(0);
     // Back to the game-over/popup phase: drop the bloom chain again.
     this.threeJs.setBloomEnabled(false);
@@ -343,23 +331,19 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
     this.handVisualizer.attach(handOverlayCanvas);
 
     this.running = true;
-    this.lastFrameTime = performance.now();
     this.frameCount = 0;
     this.latencySum = 0;
     this.frameSum = 0;
     this.detectSum = 0;
     this.overlaySum = 0;
     this.renderSum = 0;
-    this.metricsWindowStart = this.lastFrameTime;
+    this.metricsWindowStart = performance.now();
     this.zone.runOutsideAngular(() => this.tick());
   }
 
-  stop(showPreview = true): void {
+  private stop(): void {
     this.running = false;
-    this.previewingStartGesture = false;
-    this.startGestureBeganAt = null;
-    this.startGestureLastSeenAt = null;
-    this.startGestureArmedAt = 0;
+    this.resetStartGesture();
     this.handLostAt = 0;
     this.audio.stopMusic();
     this.audio.cancelSpeech();
@@ -367,21 +351,6 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
     this.visualizer.clear();
     this.handVisualizer?.clear();
     this.threeJs.dispose();
-    if (showPreview) this.renderPreview();
-  }
-
-  // Reset game state for a new play session
-  resetGame(): void {
-    this.stop();
-    this.score = 0;
-    this.misses = 5;
-    this.level = 1;
-    this.levelHits = 0;
-    this.threeJs.resetBall();
-  }
-
-  resetBall(): void {
-    this.threeJs.resetBall();
   }
 
   toggleAudio(): void {
@@ -398,7 +367,7 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
     this.threeJs.init(canvas);
     // Menu/preview phase: skip the bloom chain to keep the frame budget for detection.
     this.threeJs.setBloomEnabled(false);
-    this.threeJs.render(() => {});
+    this.threeJs.render();
   }
 
   private tick = (): void => {
@@ -418,10 +387,10 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
 
     stageMark = performance.now();
     // Update camera overlay with skeleton (dots and lines)
-    this.visualizer.renderSkeleton(results, video);
+    this.visualizer.renderSkeleton(results);
 
     // Update hand overlay on 3D scene with icon (preferred hand only)
-    this.handVisualizer?.render(results, video, this.preferredHand());
+    this.handVisualizer?.render(results, this.preferredHand());
     this.overlaySum += performance.now() - stageMark;
 
     // Right preferred (with fallback to the first detected hand); left mode is strict —
@@ -469,7 +438,7 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
 
     // Render 3D scene
     stageMark = performance.now();
-    this.threeJs.render(() => {});
+    this.threeJs.render();
     this.renderSum += performance.now() - stageMark;
 
     const latencyMs = performance.now() - now;
@@ -505,8 +474,6 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
       this.renderSum = 0;
       this.metricsWindowStart = now;
     }
-
-    this.lastFrameTime = now;
 
     requestAnimationFrame(this.tick);
   };
@@ -610,6 +577,6 @@ export class HandDetectorComponent implements AfterViewInit, OnDestroy {
   ngOnDestroy(): void {
     this.destroy$.next();
     this.destroy$.complete();
-    this.stop(false);
+    this.stop();
   }
 }

@@ -54,7 +54,7 @@ export class HandVisualizationService {
     this.ctx = null;
   }
 
-  render(results: HandDetectionResult[], video: HTMLVideoElement, preferred: Handedness = 'RIGHT'): void {
+  render(results: HandDetectionResult[], preferred: Handedness = 'RIGHT'): void {
     if (!this.ctx) return;
     const ctx = this.ctx;
     ctx.save();
@@ -63,20 +63,17 @@ export class HandVisualizationService {
     const canvasW = ctx.canvas.width / (window.devicePixelRatio || 1);
     const canvasH = ctx.canvas.height / (window.devicePixelRatio || 1);
 
-    // Draw detection area boundary (no-op by default)
-    this.drawDetectionArea(ctx, canvasW, canvasH);
-
     // Render only the preferred hand's icon on the main scene overlay
     const activeHands = results.filter(r => r.handedness === preferred);
     activeHands.forEach(result => {
-      this.drawHandOutline(ctx, result.landmarks, canvasW, canvasH, result.handedness, result.gesture);
+      this.drawHandOutline(ctx, result.landmarks, canvasW, canvasH, result.gesture);
     });
 
     ctx.restore();
   }
 
   /** Render skeleton with dots and lines (for camera view) */
-  renderSkeleton(results: HandDetectionResult[], video: HTMLVideoElement): void {
+  renderSkeleton(results: HandDetectionResult[]): void {
     if (!this.ctx) return;
     const ctx = this.ctx;
     ctx.save();
@@ -93,6 +90,13 @@ export class HandVisualizationService {
     ctx.restore();
   }
 
+  /** Gesture-driven accent color shared by the skeleton, joints, and icon renderers. */
+  private gestureColor(gesture: GestureType): string {
+    if (gesture === 'OPEN') return '#5eead4';
+    if (gesture === 'GRAB') return '#ef4444';
+    return '#8b5cf6';
+  }
+
   private drawSkeletonLines(
     ctx: CanvasRenderingContext2D,
     landmarks: HandLandmark[],
@@ -100,12 +104,7 @@ export class HandVisualizationService {
     height: number,
     gesture: GestureType
   ): void {
-    let color = '#8b5cf6';
-    if (gesture === 'OPEN') {
-      color = '#5eead4';
-    } else if (gesture === 'GRAB') {
-      color = '#ef4444';
-    }
+    const color = this.gestureColor(gesture);
 
     ctx.strokeStyle = color;
     ctx.lineWidth = 3;
@@ -130,12 +129,7 @@ export class HandVisualizationService {
     height: number,
     gesture: GestureType
   ): void {
-    let color = '#8b5cf6';
-    if (gesture === 'OPEN') {
-      color = '#5eead4';
-    } else if (gesture === 'GRAB') {
-      color = '#ef4444';
-    }
+    const color = this.gestureColor(gesture);
 
     landmarks.forEach(point => {
       ctx.beginPath();
@@ -148,22 +142,11 @@ export class HandVisualizationService {
     });
   }
 
-  private drawDetectionArea(
-    ctx: CanvasRenderingContext2D,
-    width: number,
-    height: number
-  ): void {
-    // Overlay removed per user request: no semi-transparent background,
-    // no corner brackets, and no label.
-    return;
-  }
-
   private drawHandOutline(
     ctx: CanvasRenderingContext2D,
     landmarks: HandLandmark[],
     width: number,
     height: number,
-    handedness: 'LEFT' | 'RIGHT',
     gesture: GestureType
   ): void {
     // Calculate average z for scaling
@@ -190,12 +173,7 @@ export class HandVisualizationService {
     const centerY = (minY + maxY) / 2;
 
     // Choose color based on gesture
-    let color = '#8b5cf6';
-    if (gesture === 'OPEN') {
-      color = '#5eead4';
-    } else if (gesture === 'GRAB') {
-      color = '#ef4444';
-    }
+    const color = this.gestureColor(gesture);
 
     ctx.save();
     ctx.translate(centerX, centerY);

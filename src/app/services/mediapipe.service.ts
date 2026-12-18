@@ -187,7 +187,6 @@ export class MediapipeService implements OnDestroy {
         x: l.x,
         y: l.y,
         z: l.z,
-        visibility: l.visibility ?? 1,
       }));
 
       const fingerStates = this.detectFingerStates(mapped, handedness, result.worldLandmarks?.[index]);

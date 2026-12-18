@@ -6,6 +6,10 @@ import { AudioService } from './services/audio.service';
 import { ScoreService } from './services/score.service';
 import { ScoreEntry } from './models/score.types';
 
+const READY_TITLE = 'Ready to Play?';
+const READY_SUBTITLE = 'Enable the camera once, then start every round with your hand.';
+const ENABLE_CAMERA_LABEL = 'Enable camera';
+
 @Component({
   selector: 'app-root',
   standalone: true,
@@ -57,11 +61,11 @@ export class AppComponent {
   }
 
   showPopup = true;
-  popupTitle = 'Ready to Play?';
-  popupSubtitle: string | undefined = 'Enable the camera once, then start every round with your hand.';
+  popupTitle = READY_TITLE;
+  popupSubtitle: string | undefined = READY_SUBTITLE;
   popupShowScore = false;
   popupScore = 0;
-  popupButtonText = 'Enable camera';
+  popupButtonText = ENABLE_CAMERA_LABEL;
   popupStarting = false;
   gestureReady = false;
   gestureProgress = 0;
@@ -103,7 +107,7 @@ export class AppComponent {
       this.popupButtonText = 'Start now';
     } catch (error) {
       this.popupStarting = false;
-      this.popupButtonText = 'Enable camera';
+      this.popupButtonText = ENABLE_CAMERA_LABEL;
       this.gestureReady = false;
       this.showNameForm = true;
       this.popupError =
@@ -142,46 +146,46 @@ export class AppComponent {
   }
 
   onGameOver(finalScore: number): void {
-    const entry = this.scores.addScore(this.playerName || 'Player', finalScore);
-    const isBestScore = finalScore > 0 && this.scores.top(1)[0] === entry;
     this.audio.playGameOver();
     this.audio.speakGameOver(finalScore);
-    if (isBestScore) {
+    const entry = this.showEndPopup(
+      'Game Over',
+      'Hold an open palm over the target to play again.',
+      'Play Game',
+      finalScore,
+    );
+    if (finalScore > 0 && this.scores.top(1)[0] === entry) {
       this.audio.playVictory();
       this.fireworks?.launch();
     }
-    this.popupError = undefined;
-    this.popupTitle = 'Game Over';
-    this.popupSubtitle = 'Hold an open palm over the target to play again.';
-    this.popupShowScore = true;
-    this.popupScore = finalScore;
-    this.popupButtonText = 'Play Game';
-    this.gestureReady = true;
-    this.gestureProgress = 0;
-    this.detector?.armGestureStart().catch(() => {
-      this.gestureReady = false;
-      this.gestureProgress = 0;
-    });
-    this.showNameForm = false;
-    this.highlight = entry;
-    this.leaderboard = this.scores.top();
-    this.showNewPlayer = true;
-    this.showPopup = true;
   }
 
   /** Level 5 cleared: victory popup, fanfare, fireworks, and a leaderboard entry. */
   onGameWon(): void {
     const finalScore = this.detector?.score ?? 0;
-    const entry = this.scores.addScore(this.playerName || 'Player', finalScore);
     this.audio.playVictory();
     this.audio.speakWin(finalScore);
     this.fireworks?.launch();
+    this.showEndPopup(
+      'You Win!',
+      'Hold an open palm over the target to replay from Level 1.',
+      'Play Again',
+      finalScore,
+    );
+  }
+
+  /**
+   * Shared end-of-round popup: records the score on the leaderboard, re-arms the
+   * palm-gesture start, and reveals the popup. Returns the new leaderboard entry.
+   */
+  private showEndPopup(title: string, subtitle: string, buttonText: string, finalScore: number): ScoreEntry {
+    const entry = this.scores.addScore(this.playerName || 'Player', finalScore);
     this.popupError = undefined;
-    this.popupTitle = 'You Win!';
-    this.popupSubtitle = 'Hold an open palm over the target to replay from Level 1.';
+    this.popupTitle = title;
+    this.popupSubtitle = subtitle;
     this.popupShowScore = true;
     this.popupScore = finalScore;
-    this.popupButtonText = 'Play Again';
+    this.popupButtonText = buttonText;
     this.gestureReady = true;
     this.gestureProgress = 0;
     this.detector?.armGestureStart().catch(() => {
@@ -193,14 +197,15 @@ export class AppComponent {
     this.leaderboard = this.scores.top();
     this.showNewPlayer = true;
     this.showPopup = true;
+    return entry;
   }
 
   onNewPlayer(): void {
     this.detector?.disarmGestureStart();
-    this.popupTitle = 'Ready to Play?';
-    this.popupSubtitle = 'Enable the camera once, then start every round with your hand.';
+    this.popupTitle = READY_TITLE;
+    this.popupSubtitle = READY_SUBTITLE;
     this.popupShowScore = false;
-    this.popupButtonText = this.detector?.running ? 'Start' : 'Enable camera';
+    this.popupButtonText = this.detector?.running ? 'Start' : ENABLE_CAMERA_LABEL;
     this.popupError = undefined;
     this.showNameForm = true;
     this.playerName = '';
