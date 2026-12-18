@@ -32,6 +32,12 @@ export class MediapipeService implements OnDestroy {
   private depthEma: Record<'LEFT' | 'RIGHT', number | null> = { LEFT: null, RIGHT: null };
   private depthHandSeen: Record<'LEFT' | 'RIGHT', boolean> = { LEFT: false, RIGHT: false };
 
+  // Orientation-invariant finger-extension thresholds for the 3D world-landmark
+  // path: max curl angle (deg) for the four fingers, min thumb-tip-to-index-MCP
+  // distance / palm-size ratio for the thumb.
+  private readonly FINGER_EXT_DEG = 50;
+  private readonly THUMB_EXT_RATIO = 1.0;
+
   constructor(private readonly zone: NgZone) {}
 
   async initialize(): Promise<void> {
@@ -184,7 +190,7 @@ export class MediapipeService implements OnDestroy {
         visibility: l.visibility ?? 1,
       }));
 
-      const fingerStates = this.detectFingerStates(mapped, handedness);
+      const fingerStates = this.detectFingerStates(mapped, handedness, result.worldLandmarks?.[index]);
       const gesture = this.classifyGesture(fingerStates);
       const depthM = this.computeDepthM(result.worldLandmarks?.[index], mapped, handedness, frameW, frameH);
 
@@ -240,6 +246,8 @@ export class MediapipeService implements OnDestroy {
 
   /**
    * Detect if each finger is extended or curled.
+   * Prefers orientation-invariant 3D world-landmark metrics; falls back to the
+   * 2D image-axis tests when world landmarks are missing or degenerate.
    * Landmark indices:
    * - Thumb: 1 (CMC), 2 (MCP), 3 (IP), 4 (TIP)
    * - Index: 5 (MCP), 6 (PIP), 7 (DIP), 8 (TIP)
@@ -247,10 +255,19 @@ export class MediapipeService implements OnDestroy {
    * - Ring: 13 (MCP), 14 (PIP), 15 (DIP), 16 (TIP)
    * - Pinky: 17 (MCP), 18 (PIP), 19 (DIP), 20 (TIP)
    */
-  private detectFingerStates(landmarks: HandLandmark[], handedness: 'LEFT' | 'RIGHT'): FingerStates {
+  private detectFingerStates(
+    landmarks: HandLandmark[],
+    handedness: 'LEFT' | 'RIGHT',
+    worldLandmarks?: any[],
+  ): FingerStates {
+    const states3D = this.detectFingerStates3D(worldLandmarks);
+    if (states3D) {
+      return states3D;
+    }
+
+    // 2D fallback for frames without usable world landmarks (upright-hand only):
     // For fingers (not thumb): extended if tip.y < pip.y (finger pointing up in image coords)
     // For thumb: extended if tip.x is further from palm center than ip joint
-    
     const isExtended = (tip: number, pip: number): boolean => {
       return landmarks[tip].y < landmarks[pip].y;
     };
@@ -270,6 +287,72 @@ export class MediapipeService implements OnDestroy {
       middle: isExtended(12, 10),
       ring: isExtended(16, 14),
       pinky: isExtended(20, 18),
+    };
+  }
+
+  /**
+   * Orientation-invariant finger extension from 3D world landmarks (meters):
+   * curl angle between (PIP - MCP) and (TIP - PIP) per finger (0 deg = straight,
+   * ~90+ deg = fist) and thumb-tip-to-index-MCP distance normalized by palm size
+   * (wrist to middle MCP). Returns null when landmarks are missing or degenerate
+   * so the caller falls back to the 2D tests. Handedness is irrelevant here:
+   * angle/distance metrics are invariant to the mirrored-frame flip.
+   */
+  private detectFingerStates3D(world: any[] | undefined): FingerStates | null {
+    if (!world || world.length < 21) {
+      return null;
+    }
+
+    const required = [0, 4, 5, 6, 8, 9, 10, 12, 13, 14, 16, 17, 18, 20];
+    for (const i of required) {
+      const l = world[i];
+      if (!l || !Number.isFinite(l.x) || !Number.isFinite(l.y) || !Number.isFinite(l.z)) {
+        return null;
+      }
+    }
+
+    const curlAngleDeg = (mcp: number, pip: number, tip: number): number => {
+      const ax = world[pip].x - world[mcp].x;
+      const ay = world[pip].y - world[mcp].y;
+      const az = world[pip].z - world[mcp].z;
+      const bx = world[tip].x - world[pip].x;
+      const by = world[tip].y - world[pip].y;
+      const bz = world[tip].z - world[pip].z;
+      const magA = Math.hypot(ax, ay, az);
+      const magB = Math.hypot(bx, by, bz);
+      if (magA <= 0 || magB <= 0) {
+        return NaN;
+      }
+      const cos = (ax * bx + ay * by + az * bz) / (magA * magB);
+      return (Math.acos(Math.min(1, Math.max(-1, cos))) * 180) / Math.PI;
+    };
+
+    const isExtended = (mcp: number, pip: number, tip: number): boolean => {
+      const angle = curlAngleDeg(mcp, pip, tip);
+      return Number.isFinite(angle) && angle < this.FINGER_EXT_DEG;
+    };
+
+    const palm = Math.hypot(
+      world[9].x - world[0].x,
+      world[9].y - world[0].y,
+      world[9].z - world[0].z,
+    );
+    if (!(palm > 0)) {
+      return null;
+    }
+
+    const thumbDist = Math.hypot(
+      world[4].x - world[5].x,
+      world[4].y - world[5].y,
+      world[4].z - world[5].z,
+    );
+
+    return {
+      thumb: thumbDist / palm > this.THUMB_EXT_RATIO,
+      index: isExtended(5, 6, 8),
+      middle: isExtended(9, 10, 12),
+      ring: isExtended(13, 14, 16),
+      pinky: isExtended(17, 18, 20),
     };
   }
 
