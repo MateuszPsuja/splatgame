@@ -53,29 +53,6 @@ Open http://localhost:4200 and allow camera access.
 - The camera requires **localhost or HTTPS** (browser secure-context rule).
 - First load needs internet: the hand-landmarker model and WASM are fetched from CDNs.
 
-## Project structure
-
-```
-src/app/
-├── app.component.ts                  popup flow, score recording, fireworks
-├── components/
-│   ├── start-popup/                  intro / game-over card: name, how-to, leaderboard
-│   ├── hand-detector/                game shell: scene, HUD, sidebar, detection loop
-│   └── fireworks/                    celebratory canvas fireworks
-├── services/
-│   ├── three-js.service.ts           room, ball, targets, splats, bloom chain
-│   ├── mediapipe.service.ts          hand landmarker, gestures, depth
-│   ├── camera.service.ts             getUserMedia lifecycle
-│   ├── hand-visualization.service.ts canvas hand-skeleton overlay
-│   ├── audio.service.ts              SFX + SpeechSynthesis
-│   ├── music-engine.ts               procedural synthwave sequencer
-│   └── score.service.ts              localStorage leaderboard
-├── three/
-│   ├── splat-shader.ts               GLSL procedural paint-splat shader
-│   └── particle-pools.ts             pooled particles for impacts and trails
-└── models/                           hand-detection, level, and score types
-```
-
 ## Notes
 
 - Performance guard: bloom is dropped for the session if FPS stays under 20.
