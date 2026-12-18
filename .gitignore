@@ -1,2 +1,4 @@
 node_modules
 .angular/cache
+dist/
+.DS_Store
