@@ -37,6 +37,8 @@ export class AudioService {
   private selectedVoice?: SpeechSynthesisVoice;
   private voicesResolved = false;
   private speechPrimed = false;
+  private speakToken = 0;
+  private musicActive = false;
 
   constructor() {
     this.restoreSettings();
@@ -120,6 +122,7 @@ export class AudioService {
   startMusic(): void {
     this.ensureContext();
     if (!this.context || !this.musicGain || !this.musicEngine) return;
+    this.musicActive = true;
     this.musicEngine.setMood('play');
     this.musicEngine.start();
     const now = this.context.currentTime;
@@ -130,6 +133,7 @@ export class AudioService {
 
   stopMusic(): void {
     if (!this.context || !this.musicGain || !this.musicEngine) return;
+    this.musicActive = false;
     const now = this.context.currentTime;
     this.musicGain.gain.cancelScheduledValues(now);
     this.musicGain.gain.setValueAtTime(Math.max(0.0001, this.musicGain.gain.value), now);
@@ -177,7 +181,7 @@ export class AudioService {
 
   /** Announce the upcoming level; primed by the start click for iOS. */
   speakLevel(level: number): void {
-    this.speak(`Level ${level}`, 1.0);
+    this.speak(`Level ${level}`, 1.0, true);
   }
 
   speakWin(score: number): void {
@@ -191,6 +195,7 @@ export class AudioService {
   }
 
   cancelSpeech(): void {
+    this.speakToken += 1;
     if (!('speechSynthesis' in window)) return;
     try {
       window.speechSynthesis.cancel();
@@ -450,18 +455,63 @@ export class AudioService {
     window.speechSynthesis.addEventListener('voiceschanged', pick);
   }
 
-  private speak(text: string, rate: number): void {
+  private speak(text: string, rate: number, duckMusic = false): void {
     if (this.muted || !('speechSynthesis' in window)) return;
     this.resolveVoices();
+    const token = ++this.speakToken;
+    console.debug('[speech]', text);
     try {
-      window.speechSynthesis.cancel();
+      const synth = window.speechSynthesis;
+      synth.cancel();
+      if (synth.paused) synth.resume();
+
       const utterance = new SpeechSynthesisUtterance(text);
       utterance.lang = 'en-US';
       if (this.selectedVoice) utterance.voice = this.selectedVoice;
       utterance.rate = rate;
       utterance.pitch = 1.05;
       utterance.volume = this.volume;
-      window.speechSynthesis.speak(utterance);
+
+      let watchdog = 0;
+      utterance.onstart = (): void => {
+        window.clearTimeout(watchdog);
+        if (duckMusic && this.musicActive && this.musicGain && this.context) {
+          this.musicGain.gain.setTargetAtTime(MUSIC_LEVEL * 0.35, this.context.currentTime, 0.05);
+        }
+      };
+      const restore = (): void => {
+        if (!duckMusic) return;
+        if (this.musicActive && this.musicGain && this.context) {
+          this.musicGain.gain.setTargetAtTime(MUSIC_LEVEL, this.context.currentTime, 0.4);
+        }
+      };
+      utterance.onend = restore;
+      utterance.onerror = restore;
+
+      // Defer the enqueue by one task so the cancel() above is fully processed
+      // before this utterance lands: Chromium can drop an utterance enqueued in
+      // the same tick as cancel(). The token check drops a stale enqueue that a
+      // newer speak()/cancel() has already superseded.
+      setTimeout(() => {
+        if (token !== this.speakToken) return;
+        try {
+          synth.speak(utterance);
+        } catch {
+          return;
+        }
+        // Watchdog: if start never fires and the engine is idle, the utterance
+        // was dropped — re-enqueue once. Skip when the engine reports
+        // speaking/pending; its stuck state clears on the next cancel().
+        watchdog = window.setTimeout(() => {
+          if (token !== this.speakToken) return;
+          if (synth.speaking || synth.pending) return;
+          try {
+            synth.speak(utterance);
+          } catch {
+            // Best-effort retry only.
+          }
+        }, 800);
+      }, 0);
     } catch {
       // Speech is best-effort; SFX and music still play.
     }

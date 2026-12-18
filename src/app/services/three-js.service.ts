@@ -366,6 +366,11 @@ export class ThreeJsService implements OnDestroy {
     this.dispose();
     this.canvas = canvas;
 
+    // Warm the intro font now so the "Level N" flyby builds immediately (and in
+    // sync with the level speech) instead of waiting on an async fetch on level 1.
+    // fire-and-forget; a load failure just degrades the intro to speech-only.
+    void this.loadIntroFont().catch(() => {});
+
     const width = canvas.clientWidth;
     const height = canvas.clientHeight;
 
